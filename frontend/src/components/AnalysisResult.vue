@@ -18,14 +18,17 @@
     <div class="result-card result-card--with-action">
       <div class="result-card__header">
         <h2 class="result-card__title">データ概要</h2>
-        <button
-          class="btn-excel"
-          :disabled="downloading || !jobId"
-          @click="downloadExcel"
-        >
-          <span v-if="downloading">⏳ 準備中...</span>
-          <span v-else>📥 Excelダウンロード</span>
-        </button>
+        <div class="result-card__actions">
+          <button
+            class="btn-excel"
+            :disabled="downloading || !jobId"
+            @click="downloadExcel"
+          >
+            <span v-if="downloading">⏳ 準備中...</span>
+            <span v-else>📥 Excelダウンロード</span>
+          </button>
+          <p v-if="downloadError" class="download-error">{{ downloadError }}</p>
+        </div>
       </div>
       <pre class="result-summary">{{ result.df_summary }}</pre>
     </div>
@@ -134,13 +137,20 @@ const renderedLlm = computed(() =>
 )
 
 const downloading = ref(false)
+const downloadError = ref('')
 
 async function downloadExcel() {
   if (!props.jobId) return
+  downloadError.value = ''
   downloading.value = true
   try {
     const res = await fetch(`/api/jobs/${props.jobId}/export`)
     if (!res.ok) throw new Error(`エクスポートに失敗しました (${res.status})`)
+    const contentType = res.headers.get('content-type') || ''
+    if (!contentType.includes('spreadsheet') && !contentType.includes('octet-stream')) {
+      const text = await res.text()
+      throw new Error(`予期しないレスポンス形式: ${text.slice(0, 200)}`)
+    }
     const blob = await res.blob()
     const url  = URL.createObjectURL(blob)
     const a    = document.createElement('a')
@@ -151,7 +161,7 @@ async function downloadExcel() {
     document.body.removeChild(a)
     URL.revokeObjectURL(url)
   } catch (e) {
-    alert(e.message)
+    downloadError.value = e.message
   } finally {
     downloading.value = false
   }
@@ -376,5 +386,16 @@ function fmt(v) {
 .btn-excel:disabled {
   opacity: 0.5;
   cursor: not-allowed;
+}
+.result-card__actions {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 4px;
+}
+.download-error {
+  font-size: 0.78rem;
+  color: #b91c1c;
+  margin: 0;
 }
 </style>
