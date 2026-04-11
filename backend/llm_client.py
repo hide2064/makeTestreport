@@ -176,10 +176,19 @@ def query_llm(
         return response.message.content
 
     except ollama.ResponseError as e:
+        err_str = str(e).lower()
+        if "memory" in err_str:
+            return (
+                f"**[LLM エラー]** メモリ不足のためモデル `{model}` を起動できません。\n\n"
+                f"より小さいモデル（例: `qwen2.5:7b` や `mistral`）を"
+                f"**② AI エンジン設定** からダウンロードして選択してください。\n\n"
+                f"（詳細: {e}）"
+            )
         return (
-            f"**[LLM エラー]** モデル `{model}` が見つかりません。\n\n"
-            f"画面上の **② AI エンジン設定** でモデル名の横にある"
-            f"「ダウンロード」ボタンを押してからもう一度お試しください。"
+            f"**[LLM エラー]** モデル `{model}` を実行できませんでした。\n\n"
+            f"モデルがインストール済みか **② AI エンジン設定** で確認し、"
+            f"未インストールの場合は「ダウンロード」ボタンを押してください。\n\n"
+            f"（詳細: {e}）"
         )
     except Exception as e:
         return (
