@@ -4,7 +4,10 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## 概要
 
-Anritsu MT8821C から出力された無線測定結果（CSV）を読み込み、統計グラフの生成と Local LLM（Ollama）による考察レポートを自動作成するツール。
+Anritsu MT8821C から出力された無線測定結果（CSV）を読み込み、統計グラフの生成と Local LLM（Ollama）による考察レポートを自動作成するツール。  
+CLI（`main.py`）と Web アプリ（FastAPI + Vue 3）の両方の実行形式を持つ。
+
+---
 
 ## セットアップ
 
@@ -18,7 +21,11 @@ ollama pull gemma4     # デフォルト（多言語・構造化推論向け）
 # ollama pull mistral  # 軽量・高速な代替モデル
 ```
 
-## 実行
+---
+
+## 実行方法
+
+### CLI ツール
 
 ```bash
 # サンプルデータを自動生成して分析（output/ に結果を出力）
@@ -28,7 +35,7 @@ python main.py
 python main.py --csv /path/to/measurement.csv
 
 # LLM モデルを変更
-python main.py --model mistral
+python main.py --model qwen3
 
 # LLM 考察をスキップ（グラフとレポートのみ）
 python main.py --no-llm
@@ -37,16 +44,76 @@ python main.py --no-llm
 python main.py --output-dir /tmp/results
 ```
 
+### Web アプリ
+
+```bash
+# バックエンド起動（開発: ホットリロード有効）
+uvicorn api:app --reload --port 8000
+
+# フロントエンド起動（開発）
+cd frontend
+npm install
+npm run dev   # http://localhost:5173 でアクセス
+
+# 本番ビルド（フロントを FastAPI で一括配信）
+cd frontend && npm run build && cd ..
+uvicorn api:app --port 8000   # http://localhost:8000 でアクセス
+```
+
+---
+
+## API エンドポイント
+
+| Method | Path | 説明 |
+|---|---|---|
+| `GET`  | `/api/health`        | ヘルスチェック |
+| `GET`  | `/api/models`        | 利用可能な Ollama モデル一覧 |
+| `GET`  | `/api/chart-types`   | 選択可能なグラフ種別一覧 |
+| `POST` | `/api/analyze`       | 非同期分析ジョブ開始 → `job_id` 返却 |
+| `GET`  | `/api/jobs/{job_id}` | ジョブ状態・結果ポーリング |
+| `POST` | `/api/analyze/sync`  | 同期分析（外部ツール連携用） |
+
+### 外部ツールからの呼び出し例（curl）
+
+```bash
+# 同期分析（レスポンスに結果が直接含まれる）
+curl -X POST http://localhost:8000/api/analyze/sync \
+  -F "file=@measurement.csv" \
+  -F "model=gemma4" \
+  -F "charts=boxplot_tx_power,timeseries_error_rate,heatmap_error" \
+  -F "extra_prompt=Band7 の特異傾向を重点的に分析してください" \
+  -F "skip_llm=false"
+```
+
+---
+
 ## ファイル構成とアーキテクチャ
+
+### Python（バックエンド・CLI 共通）
 
 | ファイル | 役割 |
 |---|---|
 | `config.py` | 全設定値の集約（LLMモデル名・IQR倍率・規格閾値・出力パス） |
 | `generate_sample_data.py` | MT8821C形式のサンプルCSVを生成。異常値を意図的に挿入 |
-| `analyzer.py` | CSV読み込み・IQR法異常値検出・統計算出・グラフ生成（Matplotlib/Seaborn） |
-| `llm_client.py` | 統計テキストを Ollama に送信し考察を取得。プロンプトも本ファイルで管理 |
-| `report_generator.py` | 統計サマリー・グラフ・LLM考察を Markdown レポートに結合 |
-| `main.py` | 上記モジュールを順に呼び出すメインフロー（CLI引数処理含む） |
+| `analyzer.py` | CSV読み込み・IQR法異常値検出・統計算出・グラフ生成6種（出力先はファイルパスまたは BytesIO） |
+| `llm_client.py` | 統計テキストを Ollama に送信し考察を取得。`extra_prompt` で追加視点を付加可能 |
+| `report_generator.py` | 統計サマリー・グラフ・LLM考察を Markdown レポートに結合（CLI 専用） |
+| `main.py` | CLI メインフロー（CLI引数処理含む） |
+| `api.py` | FastAPI バックエンド。非同期ジョブ管理・グラフのBase64返却・外部API対応 |
+
+### Vue 3 フロントエンド（`frontend/src/`）
+
+| ファイル | 役割 |
+|---|---|
+| `App.vue` | メインレイアウト・状態管理・分析フロー制御 |
+| `api.js` | `fetch` ベースの API クライアント（ポーリングロジック含む） |
+| `components/FileDropZone.vue` | ドラッグ＆ドロップ対応ファイル選択 |
+| `components/ModelSelector.vue` | Ollama モデル選択 + LLM スキップトグル |
+| `components/ChartSelector.vue` | グラフ種別の複数チェックボックス選択 |
+| `components/ExtraPrompt.vue` | 追加分析視点テキストエリア |
+| `components/AnalysisResult.vue` | 統計テーブル・グラフ・LLM考察（Markdown レンダリング）表示 |
+
+---
 
 ## データ仕様
 
@@ -62,6 +129,21 @@ python main.py --output-dir /tmp/results
 | `obw` | float | 占有帯域幅 (MHz) |
 | `error_rate` | float | BER/BLER (%) |
 
+---
+
+## 利用可能なグラフ種別
+
+| ID | 説明 |
+|---|---|
+| `boxplot_tx_power`      | Band 別 TX Power 箱ひげ図 |
+| `timeseries_error_rate` | Error Rate 時系列（スパイク強調） |
+| `scatter_loss_tx`       | Loss vs TX Power 散布図（Band 別カラー） |
+| `histogram_tx_power`    | TX Power ヒストグラム（Type 別） |
+| `heatmap_error`         | Error Rate ヒートマップ（Band × Loss） |
+| `bar_tx_band`           | Band 別平均 TX Power 棒グラフ（標準偏差付き） |
+
+---
+
 ## 異常値定義
 
 `config.py` の `ANOMALY_IQR_FACTOR`（デフォルト 1.5）で制御する IQR 法を使用。  
@@ -71,3 +153,12 @@ python main.py --output-dir /tmp/results
 
 画像をそのまま LLM に渡さず、統計テキスト（平均・標準偏差・異常値リストなど）のみを入力する。  
 プロンプトの構造は `llm_client.py:build_analysis_prompt()` で管理する。
+
+## LLM モデル選択ガイド
+
+| モデル | 向いている用途 |
+|---|---|
+| `gemma4` | デフォルト。多言語・構造化推論 |
+| `qwen3` / `qwen2.5` | 日本語技術文書の生成精度が高く本ツールとの親和性が高い |
+| `mistral` | 軽量・高速。速度優先の場合 |
+| `llama3.3` | 汎用フォールバック |

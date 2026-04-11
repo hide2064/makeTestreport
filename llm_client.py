@@ -29,11 +29,21 @@ RF技術者・品質保証エンジニアの視点で技術的な考察を行い
 # プロンプト構築
 # --------------------------------------------------------------------------- #
 
-def build_analysis_prompt(stats: dict[str, Any], df_summary: str) -> str:
+def build_analysis_prompt(
+    stats: dict[str, Any],
+    df_summary: str,
+    extra_prompt: str = "",
+) -> str:
     """
     統計情報から LLM 向け分析プロンプトを構築する。
 
     数値データのみをテキストで渡すことで、Local LLM のメモリ負荷を抑える。
+
+    Parameters
+    ----------
+    stats        : compute_statistics() の戻り値
+    df_summary   : データ概要テキスト
+    extra_prompt : ユーザーが追加した分析視点（空文字の場合は無視）
     """
     tx = stats["tx_power"]
     obw = stats["obw"]
@@ -123,6 +133,15 @@ def build_analysis_prompt(stats: dict[str, Any], df_summary: str) -> str:
 5. **推奨アクション**
    品質改善や追加調査が必要な項目を具体的に提示する。
 """
+
+    # ユーザー追加プロンプトを末尾に付加
+    if extra_prompt.strip():
+        prompt += (
+            "\n\n━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
+            "## 追加分析指示（ユーザー指定）\n\n"
+            f"{extra_prompt.strip()}\n"
+        )
+
     return prompt
 
 
