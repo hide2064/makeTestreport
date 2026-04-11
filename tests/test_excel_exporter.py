@@ -129,6 +129,7 @@ def test_build_excel_with_chart_embeds_image():
     wb = openpyxl.load_workbook(buf)
     ws = wb.active
 
+    # ws._images は openpyxl の内部属性。公開 API ではないが複数バージョンで安定している
     assert len(ws._images) == 1
 
 
@@ -141,4 +142,5 @@ def test_build_excel_empty_charts():
     wb = openpyxl.load_workbook(buf)
     ws = wb.active
 
+    # ws._images は openpyxl の内部属性。公開 API ではないが複数バージョンで安定している
     assert len(ws._images) == 0

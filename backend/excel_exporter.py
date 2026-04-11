@@ -61,7 +61,7 @@ def build_excel(result: dict) -> io.BytesIO:
     row = _write_summary(ws, row, result.get("df_summary", ""))
     row = _write_statistics(ws, row, result.get("statistics", {}))
     row = _write_charts(ws, row, result.get("charts", []))
-    _write_llm(ws, row, result.get("llm_analysis", ""))
+    row = _write_llm(ws, row, result.get("llm_analysis", ""))
 
     _adjust_column_widths(ws)
 
@@ -191,24 +191,27 @@ def _write_charts(ws, row: int, charts: list) -> int:
         xl_img = XLImage(img_buf)
         ws.add_image(xl_img, f"A{row}")
 
-        # 画像が占める行数を確保（1行の高さ ≒ 15px として計算）
-        rows_needed = max(1, pil_img.height // 15)
+        # 1行の高さ ≒ 15pt、96DPI換算で約20px相当
+        rows_needed = max(1, pil_img.height // 20)
         row += rows_needed + 1  # +1 は画像下の余白
 
     return row
 
 
-def _write_llm(ws, row: int, llm_text: str) -> None:
+def _write_llm(ws, row: int, llm_text: str) -> int:
     """LLM 考察を Markdown 記号除去のうえ書き込む。"""
     ws[f"A{row}"] = "【LLM考察】"
     ws[f"A{row}"].font = _HEADER_FONT
     row += 1
 
-    # Markdown 記号（# * ` _ ~ > の連続）を除去
-    plain = re.sub(r"[#*`_~>]+", "", llm_text).strip()
+    # 行頭の Markdown 記号（見出し・強調・引用）のみ除去。値中の記号（Band_1 等）は保持する
+    plain = re.sub(r"(?m)^[#*`_~>\s]+", "", llm_text or "").strip()
+    plain = re.sub(r"\*{1,3}(.+?)\*{1,3}", r"\1", plain)  # **bold** / *italic* をテキストに
+    plain = re.sub(r"`(.+?)`", r"\1", plain)               # `code` をテキストに
     cell  = ws[f"A{row}"]
     cell.value     = plain
     cell.alignment = Alignment(wrap_text=True)
+    return row
 
 
 def _adjust_column_widths(ws) -> None:
