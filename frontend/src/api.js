@@ -27,6 +27,24 @@ export async function fetchChartTypes() {
 }
 
 /**
+ * 指定モデルのダウンロードをバックグラウンドで開始する。
+ * @returns {Promise<{pull_job_id: string}>}
+ */
+export async function pullModel(model) {
+  const form = new FormData()
+  form.append('model', model)
+  return _fetch('/api/models/pull', { method: 'POST', body: form })
+}
+
+/**
+ * モデル pull ジョブの状態を取得する。
+ * @returns {Promise<{status: string, model: string, error?: string}>}
+ */
+export async function getPullStatus(pullJobId) {
+  return _fetch(`/api/models/pull/${pullJobId}`)
+}
+
+/**
  * 非同期分析ジョブを開始する。
  * @returns {Promise<{job_id: string}>}
  */

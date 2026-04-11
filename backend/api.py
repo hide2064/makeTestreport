@@ -133,6 +133,23 @@ CHART_PLOTTERS: dict[str, Any] = {
 
 
 # =============================================================================
+# 推奨モデル定義
+#
+# Web UI の「② AI エンジン設定」に常に表示される候補リスト。
+# installed フラグは GET /api/models 時に Ollama の実状態と突き合わせて付与する。
+# =============================================================================
+
+RECOMMENDED_MODELS: list[dict[str, str]] = [
+    {"name": "gemma4:e4b",  "description": "デフォルト推奨・量子化版で軽量高速・多言語対応"},
+    {"name": "gemma4",      "description": "フルサイズ・高精度（要スペック）"},
+    {"name": "qwen3:8b",    "description": "日本語高品質・バランス重視（推奨 Qwen）"},
+    {"name": "qwen3:14b",   "description": "日本語高精度・VRAM に余裕がある場合"},
+    {"name": "qwen2.5:7b",  "description": "軽量日本語・速度優先"},
+    {"name": "mistral",     "description": "軽量・高速"},
+]
+
+
+# =============================================================================
 # ジョブ管理（インメモリ）
 #
 # 非同期分析ジョブはインメモリの辞書で管理する。
@@ -149,6 +166,16 @@ class JobStatus(BaseModel):
 
 # job_id（UUID 文字列） → JobStatus のインメモリストア
 _jobs: dict[str, JobStatus] = {}
+
+
+class PullStatus(BaseModel):
+    """モデル pull ジョブの状態。POST /api/models/pull のレスポンス・ポーリング用。"""
+    status: Literal["pulling", "done", "error"]
+    model:  str
+    error:  Optional[str] = None
+
+# pull_job_id → PullStatus のインメモリストア
+_pull_jobs: dict[str, PullStatus] = {}
 
 
 # =============================================================================
@@ -168,24 +195,78 @@ def health() -> dict:
 @app.get("/api/models", tags=["config"])
 def get_models() -> dict:
     """
-    Ollama にインストール済みのモデル一覧と推奨デフォルトモデルを返す。
+    推奨モデル一覧をインストール状態付きで返す。
 
-    Ollama が起動していない（接続失敗）場合は、config.py のデフォルト値のみ返し
-    warning フィールドを付加する。フロントエンドはこれをもとにドロップダウンを構築する。
+    RECOMMENDED_MODELS をベースに、Ollama のインストール済みモデルと突き合わせて
+    installed フラグを付与する。インストール済みだが推奨リストにないモデルも末尾に追加する。
+    Ollama が未起動の場合は warning を付加し、installed をすべて false として返す。
+
+    レスポンス形式:
+      {
+        "models":  [{"name": str, "description": str, "installed": bool}, ...],
+        "default": str,
+        "warning": str | null
+      }
     """
+    warning = None
+    installed_names: set[str] = set()
+
     try:
-        import ollama
-        models = ollama.list()
-        # ollama.list() が返すモデルオブジェクトから名前だけ取り出してソート
-        names = sorted(m.model for m in models.models)
-        return {"models": names, "default": config.LLM_MODEL}
+        import ollama as _ollama
+        result = _ollama.list()
+        installed_names = {m.model for m in result.models}
     except Exception as exc:
-        # Ollama 未起動時はフォールバックとしてデフォルトモデルのみ返す
-        return {
-            "models":  [config.LLM_MODEL],
-            "default": config.LLM_MODEL,
-            "warning": f"Ollama 未起動の可能性があります: {exc}",
-        }
+        warning = f"Ollama 未起動の可能性があります: {exc}"
+
+    # 推奨モデルリストに installed フラグを付与
+    models_out: list[dict] = []
+    for m in RECOMMENDED_MODELS:
+        models_out.append({
+            "name":        m["name"],
+            "description": m["description"],
+            "installed":   m["name"] in installed_names,
+        })
+
+    # インストール済みだが推奨リストにないモデルを末尾に追加
+    recommended_names = {m["name"] for m in RECOMMENDED_MODELS}
+    for name in sorted(installed_names - recommended_names):
+        models_out.append({"name": name, "description": "", "installed": True})
+
+    return {"models": models_out, "default": config.LLM_MODEL, "warning": warning}
+
+
+@app.post("/api/models/pull", tags=["config"])
+async def pull_model(background_tasks: BackgroundTasks, model: str = Form(...)) -> dict:
+    """
+    指定モデルのダウンロード（ollama pull）をバックグラウンドで開始する。
+
+    レスポンスとして pull_job_id を返す。
+    フロントエンドは GET /api/models/pull/{pull_job_id} をポーリングして完了を確認する。
+    """
+    job_id = str(uuid.uuid4())
+    _pull_jobs[job_id] = PullStatus(status="pulling", model=model)
+    background_tasks.add_task(_do_pull, job_id, model)
+    return {"pull_job_id": job_id}
+
+
+@app.get("/api/models/pull/{pull_job_id}", tags=["config"])
+def get_pull_status(pull_job_id: str) -> PullStatus:
+    """モデル pull ジョブの現在状態を返す。"""
+    if pull_job_id not in _pull_jobs:
+        raise HTTPException(status_code=404, detail="指定された pull_job_id が見つかりません")
+    return _pull_jobs[pull_job_id]
+
+
+def _do_pull(job_id: str, model: str) -> None:
+    """バックグラウンドタスク: ollama.pull() を実行して _pull_jobs を更新する。"""
+    job = _pull_jobs[job_id]
+    try:
+        import ollama as _ollama
+        _ollama.pull(model)
+        job.status = "done"
+    except Exception as exc:
+        job.status = "error"
+        job.error  = str(exc)
 
 
 @app.get("/api/chart-types", tags=["config"])

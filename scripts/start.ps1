@@ -3,11 +3,8 @@
     MT8821C 無線測定分析ツール — 本番起動スクリプト
 
 .DESCRIPTION
-    Docker Compose で全サービスをビルド・起動し、
-    Ollama モデルをプルしてブラウザを開く。
-
-.PARAMETER Model
-    Ollama でプルするモデル名（デフォルト: gemma4:e4b）
+    Docker Compose で全サービスをビルド・起動し、ブラウザを開く。
+    モデルのダウンロードは Web UI の「② AI エンジン設定」から行う。
 
 .PARAMETER NoBuild
     指定するとイメージの再ビルドをスキップ（高速再起動）
@@ -19,10 +16,7 @@
     指定すると全サービスを停止して終了
 
 .EXAMPLE
-    .\start.ps1                        # 通常起動（gemma4:e4b）
-    .\start.ps1 -Model qwen3:8b        # qwen3 8B で起動（日本語高品質）
-    .\start.ps1 -Model qwen3:14b       # qwen3 14B で起動（高精度）
-    .\start.ps1 -Model qwen2.5:7b      # qwen2.5 7B で起動（軽量日本語）
+    .\start.ps1                        # 通常起動
     .\start.ps1 -NoBuild               # ビルドスキップで高速再起動
     .\start.ps1 -Down                  # サービス停止
 
@@ -32,7 +26,6 @@
 #>
 
 param(
-    [string] $Model      = "gemma4:e4b",
     [switch] $NoBuild,
     [switch] $NoBrowser,
     [switch] $Down
@@ -168,18 +161,7 @@ if (-not $ollamaReady) {
     Write-OK "Ollama 起動確認済み"
 }
 
-# 4. Ollama モデルプル
-Write-Step "Ollama モデルをプル: $Model"
-Write-Host "   ※ 初回は数 GB のダウンロードが発生します..." -ForegroundColor Yellow
-docker compose exec ollama ollama pull $Model
-if ($LASTEXITCODE -ne 0) {
-    Write-Warn "モデルのプルに失敗しました（Ollama に接続できない可能性）"
-    Write-Warn "手動でプルする場合: docker compose exec ollama ollama pull $Model"
-} else {
-    Write-OK "モデル '$Model' の準備完了"
-}
-
-# 5. アプリ API ヘルスチェック
+# 4. アプリ API ヘルスチェック
 Write-Step "アプリの起動を確認"
 $appReady = $false
 for ($i = 1; $i -le 15; $i++) {
@@ -202,14 +184,14 @@ if (-not $appReady) {
     Write-OK "アプリ起動確認済み"
 }
 
-# 6. ブラウザ起動
+# 5. ブラウザ起動
 if (-not $NoBrowser -and $appReady) {
     Write-Step "ブラウザを起動"
     Start-Process "http://localhost:8000"
     Write-OK "ブラウザを開きました"
 }
 
-# 7. 完了メッセージ
+# 6. 完了メッセージ
 Write-Host ""
 Write-Host ("=" * 52) -ForegroundColor Green
 Write-Host "  起動完了" -ForegroundColor Green
@@ -218,6 +200,7 @@ Write-Host "  Web UI  : http://localhost:8000" -ForegroundColor Green
 Write-Host "  API Docs: http://localhost:8000/docs" -ForegroundColor Green
 Write-Host "  Ollama  : http://localhost:11434" -ForegroundColor Green
 Write-Host ("=" * 52) -ForegroundColor Green
+Write-Host "  ※ モデルは Web UI の「② AI エンジン設定」からダウンロードしてください" -ForegroundColor Yellow
 Write-Host "  停止: scripts\start.ps1 -Down" -ForegroundColor DarkGray
 Write-Host "  ログ: docker compose logs -f" -ForegroundColor DarkGray
 Write-Host ""
