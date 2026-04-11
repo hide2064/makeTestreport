@@ -177,12 +177,13 @@ def query_llm(
 
     except ollama.ResponseError as e:
         return (
-            f"**[LLM エラー]** ステータス {e.status_code}: {e.error}\n\n"
-            f"`ollama pull {model}` でモデルをダウンロードしてください。"
+            f"**[LLM エラー]** モデル `{model}` が見つかりません。\n\n"
+            f"画面上の **② AI エンジン設定** でモデル名の横にある"
+            f"「ダウンロード」ボタンを押してからもう一度お試しください。"
         )
     except Exception as e:
         return (
             f"**[LLM 接続エラー]** Ollama サービスに接続できませんでした。\n\n"
-            f"エラー詳細: `{e}`\n\n"
-            f"ターミナルで `ollama serve` を実行してから再試行してください。"
+            f"Docker コンテナが起動しているか確認してください。"
+            f"（エラー詳細: `{e}`）"
         )
