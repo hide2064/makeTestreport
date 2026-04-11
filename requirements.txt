@@ -1,0 +1,15 @@
+# CLI ツール共通
+pandas>=2.0.0
+numpy>=1.24.0
+matplotlib>=3.7.0
+seaborn>=0.12.0
+ollama>=0.3.0
+
+# Web API（FastAPI バックエンド）
+fastapi>=0.111.0
+uvicorn[standard]>=0.29.0
+python-multipart>=0.0.9
+
+# Excel ファイル読み込み対応
+openpyxl>=3.1.0
+Pillow>=10.0.0
