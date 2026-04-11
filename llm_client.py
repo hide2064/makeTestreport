@@ -132,7 +132,7 @@ def build_analysis_prompt(stats: dict[str, Any], df_summary: str) -> str:
 
 def query_llm(
     prompt: str,
-    model: str = "llama3.2",
+    model: str = "gemma4",
     temperature: float = 0.3,
 ) -> str:
     """

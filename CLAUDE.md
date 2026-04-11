@@ -13,7 +13,9 @@ pip install -r requirements.txt
 
 # Ollama デーモンを起動し、使用するモデルをダウンロード
 ollama serve
-ollama pull llama3.2   # または mistral など
+ollama pull gemma4     # デフォルト（多言語・構造化推論向け）
+# ollama pull qwen3    # 日本語技術文書に特に有効な代替モデル
+# ollama pull mistral  # 軽量・高速な代替モデル
 ```
 
 ## 実行
