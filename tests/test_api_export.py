@@ -60,7 +60,7 @@ def test_export_returns_xlsx():
 
     buf = io.BytesIO(res.content)
     wb  = openpyxl.load_workbook(buf)
-    assert len(wb.sheetnames) == 1
+    assert "分析レポート" in wb.sheetnames
 
 
 def test_export_filename_contains_timestamp():
@@ -79,10 +79,11 @@ def test_export_404_for_unknown_job():
     assert res.status_code == 404
 
 
-def test_export_400_when_not_done():
-    """status が processing のジョブに対して 400 が返る。"""
+@pytest.mark.parametrize("status", ["queued", "processing", "error"])
+def test_export_400_when_not_done(status):
+    """done 以外の status（queued/processing/error）に対して 400 が返る。"""
     from backend.api import JobStatus
-    _jobs["proc-job"] = JobStatus(status="processing", progress="分析中")
+    _jobs["test-job"] = JobStatus(status=status, progress="...")
 
-    res = client.get("/api/jobs/proc-job/export")
+    res = client.get("/api/jobs/test-job/export")
     assert res.status_code == 400

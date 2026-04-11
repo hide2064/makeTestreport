@@ -19,6 +19,7 @@
 #   GET  /api/chart-types     選択可能なグラフ種別一覧
 #   POST /api/analyze         非同期分析ジョブ開始 → job_id 返却
 #   GET  /api/jobs/{job_id}   ジョブ状態・結果ポーリング
+#   GET  /api/jobs/{job_id}/export  Excel エクスポートダウンロード
 #   POST /api/analyze/sync    同期分析（外部ツール連携用）
 # =============================================================================
 
