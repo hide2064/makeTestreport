@@ -56,6 +56,7 @@
         :progress="progressMsg"
         :error-message="errorMsg"
         :result="result"
+        :job-id="jobId"
       />
 
     </main>
@@ -88,6 +89,7 @@ const resultStatus = ref('')   // '' | 'processing' | 'done' | 'error'
 const progressMsg  = ref('')
 const errorMsg     = ref('')
 const result       = ref(null)
+const jobId        = ref('')
 
 const showResult = computed(() =>
   resultStatus.value === 'processing' ||
@@ -104,6 +106,7 @@ async function runAnalysis() {
   progressMsg.value  = 'ジョブを送信中...'
   errorMsg.value     = ''
   result.value       = null
+  jobId.value        = ''
 
   // 結果エリアへスクロール（少し遅延）
   setTimeout(() => {
@@ -118,6 +121,8 @@ async function runAnalysis() {
       extraPrompt: extraPrompt.value,
       skipLlm:     skipLlm.value,
     })
+
+    jobId.value = job_id
 
     result.value = await pollJob(job_id, (msg) => {
       progressMsg.value = msg
