@@ -7,7 +7,7 @@
     Ollama モデルをプルしてブラウザを開く。
 
 .PARAMETER Model
-    Ollama でプルするモデル名（デフォルト: gemma4）
+    Ollama でプルするモデル名（デフォルト: gemma4:e4b）
 
 .PARAMETER NoBuild
     指定するとイメージの再ビルドをスキップ（高速再起動）
@@ -19,8 +19,10 @@
     指定すると全サービスを停止して終了
 
 .EXAMPLE
-    .\start.ps1                        # 通常起動
-    .\start.ps1 -Model qwen3           # モデルを変更して起動
+    .\start.ps1                        # 通常起動（gemma4:e4b）
+    .\start.ps1 -Model qwen3:8b        # qwen3 8B で起動（日本語高品質）
+    .\start.ps1 -Model qwen3:14b       # qwen3 14B で起動（高精度）
+    .\start.ps1 -Model qwen2.5:7b      # qwen2.5 7B で起動（軽量日本語）
     .\start.ps1 -NoBuild               # ビルドスキップで高速再起動
     .\start.ps1 -Down                  # サービス停止
 
@@ -30,7 +32,7 @@
 #>
 
 param(
-    [string] $Model      = "gemma4",
+    [string] $Model      = "gemma4:e4b",
     [switch] $NoBuild,
     [switch] $NoBrowser,
     [switch] $Down

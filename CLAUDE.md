@@ -50,9 +50,11 @@ pip install -r requirements.txt
 
 # Ollama デーモンを起動し、使用するモデルをダウンロード
 ollama serve
-ollama pull gemma4     # デフォルト（多言語・構造化推論向け）
-# ollama pull qwen3    # 日本語技術文書に特に有効な代替モデル
-# ollama pull mistral  # 軽量・高速な代替モデル
+ollama pull gemma4:e4b  # デフォルト（量子化版・軽量高速・多言語対応）
+# ollama pull qwen3:8b   # 日本語技術文書に特に有効（バランス重視）
+# ollama pull qwen3:14b  # qwen3 高精度版（VRAM 余裕がある場合）
+# ollama pull qwen2.5:7b # 軽量 qwen（速度優先かつ日本語品質を求める場合）
+# ollama pull mistral    # 軽量・高速な代替モデル
 ```
 
 ---
@@ -69,7 +71,7 @@ python main.py
 python main.py --csv /path/to/measurement.csv
 
 # LLM モデルを変更
-python main.py --model qwen3
+python main.py --model qwen3:8b
 
 # LLM 考察をスキップ（グラフとレポートのみ）
 python main.py --no-llm
@@ -126,7 +128,7 @@ uvicorn backend.api:app --port 8000   # http://localhost:8000 でアクセス
 ```bash
 curl -X POST http://localhost:8000/api/analyze/sync \
   -F "file=@measurement.csv" \
-  -F "model=gemma4" \
+  -F "model=gemma4:e4b" \
   -F "charts=boxplot_tx_power,timeseries_error_rate,heatmap_error" \
   -F "extra_prompt=Band7 の特異傾向を重点的に分析してください" \
   -F "skip_llm=false"
@@ -205,8 +207,11 @@ curl -X POST http://localhost:8000/api/analyze/sync \
 
 | モデル | 向いている用途 |
 |---|---|
-| `gemma4` | デフォルト。多言語・構造化推論 |
-| `qwen3` / `qwen2.5` | 日本語技術文書の生成精度が高く本ツールとの親和性が高い |
+| `gemma4:e4b` | **デフォルト**。量子化版で軽量・高速、多言語対応・構造化推論に優れる |
+| `gemma4` | gemma4 フルサイズ。より高精度だが要スペック |
+| `qwen3:8b` | 日本語技術文書の生成精度が高い。**推奨 qwen モデル**（バランス重視） |
+| `qwen3:14b` | qwen3 高精度版。VRAM に余裕がある場合に推奨 |
+| `qwen2.5:7b` | 軽量 qwen。速度優先かつ日本語品質を求める場合 |
 | `mistral` | 軽量・高速。速度優先の場合 |
 | `llama3.3` | 汎用フォールバック |
 

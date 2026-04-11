@@ -55,8 +55,8 @@ onMounted(async () => {
     }
   } catch (e) {
     warning.value = `モデル一覧の取得に失敗しました: ${e.message}`
-    models.value  = ['gemma4']
-    emit('update:modelValue', 'gemma4')
+    models.value  = ['gemma4:e4b']
+    emit('update:modelValue', 'gemma4:e4b')
   } finally {
     loading.value = false
   }
