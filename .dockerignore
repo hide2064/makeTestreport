@@ -1,0 +1,43 @@
+# Python
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.Python
+.venv/
+venv/
+*.egg-info/
+
+# 分析出力（コンテナ内で生成するため不要）
+output/
+
+# フロントエンドビルド成果物・依存関係
+# （Dockerfile 内で npm install / npm run build を実行するため）
+frontend/node_modules/
+frontend/dist/
+frontend/.vite/
+
+# Git
+.git/
+.gitignore
+.gitattributes
+
+# Docker 設定自体（不要）
+docker-compose*.yml
+Dockerfile*
+.dockerignore
+
+# IDE / OS
+.vscode/
+.idea/
+*.swp
+*.swo
+.DS_Store
+Thumbs.db
+
+# テスト・CI
+.github/
+*.md
+
+# PowerShell スクリプト
+*.ps1

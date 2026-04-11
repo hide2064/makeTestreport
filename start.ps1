@@ -1,0 +1,179 @@
+<#
+.SYNOPSIS
+    MT8821C 無線測定分析ツール — 本番起動スクリプト
+
+.DESCRIPTION
+    Docker Compose で全サービスをビルド・起動し、
+    Ollama モデルをプルしてブラウザを開く。
+
+.PARAMETER Model
+    Ollama でプルするモデル名（デフォルト: gemma4）
+
+.PARAMETER NoBuild
+    指定するとイメージの再ビルドをスキップ（高速再起動）
+
+.PARAMETER NoBrowser
+    指定するとブラウザの自動起動をスキップ
+
+.PARAMETER Down
+    指定すると全サービスを停止して終了
+
+.EXAMPLE
+    .\start.ps1                        # 通常起動
+    .\start.ps1 -Model qwen3           # モデルを変更して起動
+    .\start.ps1 -NoBuild               # ビルドスキップで高速再起動
+    .\start.ps1 -Down                  # サービス停止
+
+.NOTES
+    初回実行時は ExecutionPolicy の変更が必要な場合があります:
+    Set-ExecutionPolicy -Scope CurrentUser -ExecutionPolicy RemoteSigned
+#>
+
+param(
+    [string] $Model      = "gemma4",
+    [switch] $NoBuild,
+    [switch] $NoBrowser,
+    [switch] $Down
+)
+
+$ErrorActionPreference = "Stop"
+
+# ── ヘルパー関数 ─────────────────────────────────────────────
+
+function Write-Header($msg) {
+    Write-Host ""
+    Write-Host ("=" * 52) -ForegroundColor Cyan
+    Write-Host "  $msg" -ForegroundColor Cyan
+    Write-Host ("=" * 52) -ForegroundColor Cyan
+}
+
+function Write-Step($msg) {
+    Write-Host ""
+    Write-Host ">> $msg" -ForegroundColor Cyan
+}
+
+function Write-OK($msg) {
+    Write-Host "   [OK] $msg" -ForegroundColor Green
+}
+
+function Write-Warn($msg) {
+    Write-Host "   [!!] $msg" -ForegroundColor Yellow
+}
+
+function Write-Fail($msg) {
+    Write-Host ""
+    Write-Host "   [NG] $msg" -ForegroundColor Red
+    Write-Host ""
+    exit 1
+}
+
+# ── 停止処理 ─────────────────────────────────────────────────
+
+if ($Down) {
+    Write-Header "MT8821C 分析ツール — 停止"
+    Write-Step "全サービスを停止中..."
+    docker compose down
+    Write-OK "停止しました"
+    exit 0
+}
+
+# ── 起動処理 ─────────────────────────────────────────────────
+
+Write-Header "MT8821C 無線測定分析ツール — 起動"
+
+# 1. Docker 確認
+Write-Step "Docker 環境を確認"
+if (-not (Get-Command docker -ErrorAction SilentlyContinue)) {
+    Write-Fail "Docker が見つかりません。Docker Desktop をインストールしてください。"
+}
+$dockerInfo = docker info 2>&1
+if ($LASTEXITCODE -ne 0) {
+    Write-Fail "Docker が起動していません。Docker Desktop を起動後に再実行してください。"
+}
+$composeVersion = docker compose version 2>&1
+Write-OK "Docker 確認済み"
+Write-Host "   $composeVersion" -ForegroundColor DarkGray
+
+# 2. イメージビルド & サービス起動
+Write-Step "コンテナをビルド & 起動"
+if ($NoBuild) {
+    Write-Warn "ビルドをスキップします (-NoBuild)"
+    docker compose up -d
+} else {
+    Write-Host "   ビルド中... (初回は数分かかります)" -ForegroundColor DarkGray
+    docker compose up -d --build
+}
+if ($LASTEXITCODE -ne 0) { Write-Fail "docker compose up に失敗しました" }
+Write-OK "コンテナ起動コマンド完了"
+
+# 3. Ollama ヘルスチェック（サービス起動待ち）
+Write-Step "Ollama サービスの起動を待機"
+$ollamaReady = $false
+for ($i = 1; $i -le 20; $i++) {
+    Start-Sleep -Seconds 3
+    $status = docker compose ps --format json ollama 2>$null | ConvertFrom-Json 2>$null
+    if ($status.Health -eq "healthy" -or $status.Status -match "healthy") {
+        $ollamaReady = $true
+        break
+    }
+    Write-Host "   待機中... ($i/20)" -ForegroundColor DarkGray
+}
+if (-not $ollamaReady) {
+    Write-Warn "Ollama のヘルスチェックがタイムアウトしました（起動継続）"
+} else {
+    Write-OK "Ollama 起動確認済み"
+}
+
+# 4. Ollama モデルプル
+Write-Step "Ollama モデルをプル: $Model"
+Write-Host "   ※ 初回は数 GB のダウンロードが発生します..." -ForegroundColor Yellow
+docker compose exec ollama ollama pull $Model
+if ($LASTEXITCODE -ne 0) {
+    Write-Warn "モデルのプルに失敗しました（Ollama に接続できない可能性）"
+    Write-Warn "手動でプルする場合: docker compose exec ollama ollama pull $Model"
+} else {
+    Write-OK "モデル '$Model' の準備完了"
+}
+
+# 5. アプリ API ヘルスチェック
+Write-Step "アプリの起動を確認"
+$appReady = $false
+for ($i = 1; $i -le 15; $i++) {
+    Start-Sleep -Seconds 2
+    try {
+        $res = Invoke-WebRequest -Uri "http://localhost:8000/api/health" `
+               -UseBasicParsing -TimeoutSec 3 -ErrorAction Stop
+        if ($res.StatusCode -eq 200) {
+            $appReady = $true
+            break
+        }
+    } catch {
+        Write-Host "   待機中... ($i/15)" -ForegroundColor DarkGray
+    }
+}
+if (-not $appReady) {
+    Write-Warn "アプリの起動確認がタイムアウトしました"
+    Write-Warn "ログを確認: docker compose logs app"
+} else {
+    Write-OK "アプリ起動確認済み"
+}
+
+# 6. ブラウザ起動
+if (-not $NoBrowser -and $appReady) {
+    Write-Step "ブラウザを起動"
+    Start-Process "http://localhost:8000"
+    Write-OK "ブラウザを開きました"
+}
+
+# 7. 完了メッセージ
+Write-Host ""
+Write-Host ("=" * 52) -ForegroundColor Green
+Write-Host "  起動完了" -ForegroundColor Green
+Write-Host ("=" * 52) -ForegroundColor Green
+Write-Host "  Web UI  : http://localhost:8000" -ForegroundColor Green
+Write-Host "  API Docs: http://localhost:8000/docs" -ForegroundColor Green
+Write-Host "  Ollama  : http://localhost:11434" -ForegroundColor Green
+Write-Host ("=" * 52) -ForegroundColor Green
+Write-Host "  停止: .\start.ps1 -Down" -ForegroundColor DarkGray
+Write-Host "  ログ: docker compose logs -f" -ForegroundColor DarkGray
+Write-Host ""
