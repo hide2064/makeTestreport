@@ -21,11 +21,11 @@ services:
       - ollama_data:/root/.ollama      # モデルデータを永続化
     restart: unless-stopped
     healthcheck:
-      test: ["CMD-SHELL", "curl -sf http://localhost:11434/ || exit 1"]
+      test: ["CMD", "ollama", "list"]
       interval: 10s
-      timeout: 5s
-      retries: 5
-      start_period: 10s
+      timeout: 10s
+      retries: 10
+      start_period: 30s
     # GPU を使用する場合は以下のコメントを解除（NVIDIA GPU + nvidia-container-toolkit 必須）
     # deploy:
     #   resources:

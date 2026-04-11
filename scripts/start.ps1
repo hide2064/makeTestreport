@@ -88,12 +88,49 @@ Write-Header "MT8821C 無線測定分析ツール — 起動"
 
 # 1. Docker 確認
 Write-Step "Docker 環境を確認"
+
+# PATH にない場合でも Docker Desktop の既定インストール先を探す
 if (-not (Get-Command docker -ErrorAction SilentlyContinue)) {
-    Write-Fail "Docker が見つかりません。Docker Desktop をインストールしてください。"
+    $candidates = @(
+        "$env:ProgramFiles\Docker\Docker\resources\bin\docker.exe",
+        "$env:ProgramFiles\Docker\Docker\resources\docker.exe",
+        "$env:LocalAppData\Docker\wsl\distro\usr\bin\docker",
+        "$env:LocalAppData\Programs\Docker\Docker\resources\bin\docker.exe"
+    )
+    $found = $candidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+    if ($found) {
+        $dockerDir = Split-Path $found
+        Write-Warn "PATH に docker が見つかりません。既定パスを使用: $dockerDir"
+        $env:PATH = "$dockerDir;$env:PATH"
+    } else {
+        Write-Fail "Docker が見つかりません。Docker Desktop をインストールしてください。"
+    }
 }
+
 $dockerInfo = docker info 2>&1
 if ($LASTEXITCODE -ne 0) {
-    Write-Fail "Docker が起動していません。Docker Desktop を起動後に再実行してください。"
+    Write-Host ""
+    Write-Host "   [NG] Docker が起動していません。" -ForegroundColor Red
+    Write-Host "        Docker Desktop を起動してから再実行してください。" -ForegroundColor Red
+    Write-Host ""
+    Write-Host "        Docker Desktop を自動起動しますか？ (Y/N)" -ForegroundColor Yellow -NoNewline
+    $ans = Read-Host " "
+    if ($ans -match "^[Yy]") {
+        $ddPath = "$env:ProgramFiles\Docker\Docker\Docker Desktop.exe"
+        if (Test-Path $ddPath) {
+            Start-Process $ddPath
+            Write-Host "   Docker Desktop を起動しました。30秒待機します..." -ForegroundColor DarkGray
+            Start-Sleep -Seconds 30
+            $dockerInfo = docker info 2>&1
+            if ($LASTEXITCODE -ne 0) {
+                Write-Fail "Docker の起動確認に失敗しました。Docker Desktop が完全に起動してから再実行してください。"
+            }
+        } else {
+            Write-Fail "Docker Desktop の実行ファイルが見つかりません。手動で起動してください。"
+        }
+    } else {
+        exit 1
+    }
 }
 $composeVersion = docker compose version 2>&1
 Write-OK "Docker 確認済み"
@@ -114,14 +151,14 @@ Write-OK "コンテナ起動コマンド完了"
 # 3. Ollama ヘルスチェック（サービス起動待ち）
 Write-Step "Ollama サービスの起動を待機"
 $ollamaReady = $false
-for ($i = 1; $i -le 20; $i++) {
-    Start-Sleep -Seconds 3
+for ($i = 1; $i -le 30; $i++) {
+    Start-Sleep -Seconds 5
     $status = docker compose ps --format json ollama 2>$null | ConvertFrom-Json 2>$null
     if ($status.Health -eq "healthy" -or $status.Status -match "healthy") {
         $ollamaReady = $true
         break
     }
-    Write-Host "   待機中... ($i/20)" -ForegroundColor DarkGray
+    Write-Host "   待機中... ($i/30)" -ForegroundColor DarkGray
 }
 if (-not $ollamaReady) {
     Write-Warn "Ollama のヘルスチェックがタイムアウトしました（起動継続）"
