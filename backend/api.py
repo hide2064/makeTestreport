@@ -373,7 +373,10 @@ def export_job(job_id: str) -> StreamingResponse:
 
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     filename  = f"analysis_report_{timestamp}.xlsx"
-    buf       = build_excel(job.result)
+    try:
+        buf = build_excel(job.result)
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Excel生成に失敗しました: {exc}")
 
     return StreamingResponse(
         buf,

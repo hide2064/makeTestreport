@@ -191,8 +191,8 @@ def _write_charts(ws, row: int, charts: list) -> int:
         xl_img = XLImage(img_buf)
         ws.add_image(xl_img, f"A{row}")
 
-        # 1行の高さ ≒ 15pt、96DPI換算で約20px相当
-        rows_needed = max(1, pil_img.height // 20)
+        # 1行の高さ ≒ 15pt (Excel デフォルト)。画像の行数を確保する
+        rows_needed = max(1, pil_img.height // 15)
         row += rows_needed + 1  # +1 は画像下の余白
 
     return row
@@ -204,10 +204,12 @@ def _write_llm(ws, row: int, llm_text: str) -> int:
     ws[f"A{row}"].font = _HEADER_FONT
     row += 1
 
-    # 行頭の Markdown 記号（見出し・強調・引用）のみ除去。値中の記号（Band_1 等）は保持する
-    plain = re.sub(r"(?m)^[#*`_~>\s]+", "", llm_text or "").strip()
-    plain = re.sub(r"\*{1,3}(.+?)\*{1,3}", r"\1", plain)  # **bold** / *italic* をテキストに
-    plain = re.sub(r"`(.+?)`", r"\1", plain)               # `code` をテキストに
+    # Markdown 記号を除去（インライン → ブロックレベルの順）
+    plain = re.sub(r"\*{1,3}(.+?)\*{1,3}", r"\1", llm_text or "")  # **bold**/*italic*
+    plain = re.sub(r"`(.+?)`", r"\1", plain)                          # `code`
+    plain = re.sub(r"(?m)^[#`~>][ \t]*", "", plain)                  # 行頭の見出し・引用符
+    plain = re.sub(r"(?m)^[ \t]*[-*+][ \t]", "", plain)              # 箇条書き記号
+    plain = plain.strip()
     cell  = ws[f"A{row}"]
     cell.value     = plain
     cell.alignment = Alignment(wrap_text=True)
