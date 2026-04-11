@@ -15,8 +15,18 @@
   <section v-else-if="result" class="result">
 
     <!-- データ概要 -->
-    <div class="result-card">
-      <h2 class="result-card__title">データ概要</h2>
+    <div class="result-card result-card--with-action">
+      <div class="result-card__header">
+        <h2 class="result-card__title">データ概要</h2>
+        <button
+          class="btn-excel"
+          :disabled="downloading || !jobId"
+          @click="downloadExcel"
+        >
+          <span v-if="downloading">⏳ 準備中...</span>
+          <span v-else>📥 Excelダウンロード</span>
+        </button>
+      </div>
       <pre class="result-summary">{{ result.df_summary }}</pre>
     </div>
 
@@ -90,7 +100,7 @@
 </template>
 
 <script setup>
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 import { marked } from 'marked'
 
 const props = defineProps({
@@ -98,6 +108,7 @@ const props = defineProps({
   progress:     { type: String,  default: '' },
   errorMessage: { type: String,  default: '' },
   result:       { type: Object,  default: null },
+  jobId:        { type: String,  default: '' },
 })
 
 const statFields = {
@@ -121,6 +132,30 @@ const coreMetrics = computed(() => {
 const renderedLlm = computed(() =>
   props.result ? marked.parse(props.result.llm_analysis || '') : ''
 )
+
+const downloading = ref(false)
+
+async function downloadExcel() {
+  if (!props.jobId) return
+  downloading.value = true
+  try {
+    const res = await fetch(`/api/jobs/${props.jobId}/export`)
+    if (!res.ok) throw new Error(`エクスポートに失敗しました (${res.status})`)
+    const blob = await res.blob()
+    const url  = URL.createObjectURL(blob)
+    const a    = document.createElement('a')
+    a.href     = url
+    a.download = `analysis_report_${new Date().toISOString().slice(0, 10)}.xlsx`
+    document.body.appendChild(a)
+    a.click()
+    document.body.removeChild(a)
+    URL.revokeObjectURL(url)
+  } catch (e) {
+    alert(e.message)
+  } finally {
+    downloading.value = false
+  }
+}
 
 function fmt(v) {
   return v != null ? Number(v).toLocaleString(undefined, { maximumFractionDigits: 4 }) : '-'
@@ -308,4 +343,38 @@ function fmt(v) {
   font-size: 0.85em;
 }
 .llm-analysis :deep(strong) { color: var(--color-text); }
+
+/* ── Excelダウンロードボタン ── */
+.result-card--with-action .result-card__header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 16px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--color-border);
+}
+.result-card--with-action .result-card__title {
+  margin: 0;
+  padding: 0;
+  border: none;
+}
+.btn-excel {
+  padding: 8px 20px;
+  background: #16a34a;
+  color: #fff;
+  border: none;
+  border-radius: 8px;
+  font-size: 0.875rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.15s;
+  white-space: nowrap;
+}
+.btn-excel:hover:not(:disabled) {
+  background: #15803d;
+}
+.btn-excel:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
 </style>
