@@ -26,11 +26,13 @@ import base64
 import io
 import os
 import uuid
+from datetime import datetime
 from typing import Any, Literal, Optional
 
 import pandas as pd
 from fastapi import BackgroundTasks, FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -345,6 +347,38 @@ def get_job(job_id: str) -> JobStatus:
     if job_id not in _jobs:
         raise HTTPException(status_code=404, detail="指定された job_id が見つかりません")
     return _jobs[job_id]
+
+
+@app.get("/api/jobs/{job_id}/export", tags=["analysis"])
+def export_job(job_id: str) -> StreamingResponse:
+    """
+    完了した分析ジョブの結果を Excel ファイルとしてダウンロードする。
+
+    Errors:
+      404: job_id が存在しない
+      400: ジョブが done 状態でない（processing / error / queued）
+    """
+    if job_id not in _jobs:
+        raise HTTPException(status_code=404, detail="指定された job_id が見つかりません")
+
+    job = _jobs[job_id]
+    if job.status != "done":
+        raise HTTPException(
+            status_code=400,
+            detail=f"分析が完了していません (status: {job.status})",
+        )
+
+    from .excel_exporter import build_excel
+
+    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    filename  = f"analysis_report_{timestamp}.xlsx"
+    buf       = build_excel(job.result)
+
+    return StreamingResponse(
+        buf,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
 
 
 @app.post("/api/analyze/sync", tags=["analysis"])
