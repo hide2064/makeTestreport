@@ -15,7 +15,7 @@ def generate_markdown_report(
     timeseries_path: str,
     output_path: str,
     df_summary: str,
-    llm_model: str = "llama3.2",
+    llm_model: str = "gemma4",
 ) -> str:
     """
     分析結果を Markdown ファイルに書き出す。

@@ -38,6 +38,11 @@ param(
 
 $ErrorActionPreference = "Stop"
 
+# スクリプトが scripts/ 内に配置されているため、プロジェクトルート（親ディレクトリ）へ移動する。
+# docker compose コマンドは docker-compose.yml のある場所（プロジェクトルート）で実行する必要がある。
+$ProjectRoot = Split-Path $PSScriptRoot -Parent
+Set-Location $ProjectRoot
+
 # ── ヘルパー関数 ─────────────────────────────────────────────
 
 function Write-Header($msg) {
@@ -174,6 +179,6 @@ Write-Host "  Web UI  : http://localhost:8000" -ForegroundColor Green
 Write-Host "  API Docs: http://localhost:8000/docs" -ForegroundColor Green
 Write-Host "  Ollama  : http://localhost:11434" -ForegroundColor Green
 Write-Host ("=" * 52) -ForegroundColor Green
-Write-Host "  停止: .\start.ps1 -Down" -ForegroundColor DarkGray
+Write-Host "  停止: scripts\start.ps1 -Down" -ForegroundColor DarkGray
 Write-Host "  ログ: docker compose logs -f" -ForegroundColor DarkGray
 Write-Host ""

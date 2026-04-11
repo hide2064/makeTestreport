@@ -9,6 +9,40 @@ CLI（`main.py`）と Web アプリ（FastAPI + Vue 3）の両方の実行形式
 
 ---
 
+## フォルダ構成
+
+```
+makeTestreport/
+├── main.py                    # CLI 起動ラッパー（backend.main を呼び出す）
+├── requirements.txt
+├── Dockerfile                 # 本番マルチステージビルド
+├── Dockerfile.dev             # 開発用（ホットリロード）
+├── docker-compose.yml         # 本番 Docker Compose
+├── docker-compose.dev.yml     # 開発 Docker Compose
+├── backend/                   # Python バックエンド・CLI 共通パッケージ
+│   ├── __init__.py
+│   ├── config.py              # 全設定値（LLMモデル・IQR倍率・出力パス等）
+│   ├── generate_sample_data.py
+│   ├── analyzer.py            # CSV読み込み・異常値検出・統計・グラフ生成6種
+│   ├── llm_client.py          # Ollama 問い合わせ・プロンプト構築
+│   ├── report_generator.py    # Markdown レポート生成（CLI専用）
+│   ├── api.py                 # FastAPI バックエンド
+│   └── main.py                # CLI メインフロー
+├── frontend/                  # Vue 3 フロントエンド
+│   ├── vite.config.js
+│   └── src/
+│       ├── App.vue
+│       ├── api.js
+│       └── components/
+├── scripts/                   # PowerShell 起動スクリプト
+│   ├── start.ps1              # 本番起動
+│   └── debug.ps1              # 開発起動（ホットリロード）
+└── docs/
+    └── design.md              # 設計書（処理シーケンス図含む）
+```
+
+---
+
 ## セットアップ
 
 ```bash
@@ -48,7 +82,7 @@ python main.py --output-dir /tmp/results
 
 ```bash
 # バックエンド起動（開発: ホットリロード有効）
-uvicorn api:app --reload --port 8000
+uvicorn backend.api:app --reload --port 8000
 
 # フロントエンド起動（開発）
 cd frontend
@@ -57,7 +91,21 @@ npm run dev   # http://localhost:5173 でアクセス
 
 # 本番ビルド（フロントを FastAPI で一括配信）
 cd frontend && npm run build && cd ..
-uvicorn api:app --port 8000   # http://localhost:8000 でアクセス
+uvicorn backend.api:app --port 8000   # http://localhost:8000 でアクセス
+```
+
+### Docker（推奨）
+
+```powershell
+# 本番起動（PowerShell）
+.\scripts\start.ps1
+
+# 開発起動（ホットリロード）
+.\scripts\debug.ps1
+
+# 停止
+.\scripts\start.ps1 -Down
+.\scripts\debug.ps1 -Down
 ```
 
 ---
@@ -76,7 +124,6 @@ uvicorn api:app --port 8000   # http://localhost:8000 でアクセス
 ### 外部ツールからの呼び出し例（curl）
 
 ```bash
-# 同期分析（レスポンスに結果が直接含まれる）
 curl -X POST http://localhost:8000/api/analyze/sync \
   -F "file=@measurement.csv" \
   -F "model=gemma4" \
@@ -93,13 +140,13 @@ curl -X POST http://localhost:8000/api/analyze/sync \
 
 | ファイル | 役割 |
 |---|---|
-| `config.py` | 全設定値の集約（LLMモデル名・IQR倍率・規格閾値・出力パス） |
-| `generate_sample_data.py` | MT8821C形式のサンプルCSVを生成。異常値を意図的に挿入 |
-| `analyzer.py` | CSV読み込み・IQR法異常値検出・統計算出・グラフ生成6種（出力先はファイルパスまたは BytesIO） |
-| `llm_client.py` | 統計テキストを Ollama に送信し考察を取得。`extra_prompt` で追加視点を付加可能 |
-| `report_generator.py` | 統計サマリー・グラフ・LLM考察を Markdown レポートに結合（CLI 専用） |
-| `main.py` | CLI メインフロー（CLI引数処理含む） |
-| `api.py` | FastAPI バックエンド。非同期ジョブ管理・グラフのBase64返却・外部API対応 |
+| `backend/config.py` | 全設定値の集約（LLMモデル名・IQR倍率・規格閾値・出力パス） |
+| `backend/generate_sample_data.py` | MT8821C形式のサンプルCSVを生成。異常値を意図的に挿入 |
+| `backend/analyzer.py` | CSV読み込み・IQR法異常値検出・統計算出・グラフ生成6種（出力先はファイルパスまたは BytesIO） |
+| `backend/llm_client.py` | 統計テキストを Ollama に送信し考察を取得。`extra_prompt` で追加視点を付加可能 |
+| `backend/report_generator.py` | 統計サマリー・グラフ・LLM考察を Markdown レポートに結合（CLI 専用） |
+| `backend/main.py` | CLI メインフロー（CLI引数処理含む） |
+| `backend/api.py` | FastAPI バックエンド。非同期ジョブ管理・グラフのBase64返却・外部API対応 |
 
 ### Vue 3 フロントエンド（`frontend/src/`）
 
@@ -146,13 +193,13 @@ curl -X POST http://localhost:8000/api/analyze/sync \
 
 ## 異常値定義
 
-`config.py` の `ANOMALY_IQR_FACTOR`（デフォルト 1.5）で制御する IQR 法を使用。  
+`backend/config.py` の `ANOMALY_IQR_FACTOR`（デフォルト 1.5）で制御する IQR 法を使用。  
 `Q1 - 1.5×IQR < x < Q3 + 1.5×IQR` の範囲外を異常値と判定。値を `1.0` にするとより厳しく検出する。
 
 ## LLM メモリ対策
 
 画像をそのまま LLM に渡さず、統計テキスト（平均・標準偏差・異常値リストなど）のみを入力する。  
-プロンプトの構造は `llm_client.py:build_analysis_prompt()` で管理する。
+プロンプトの構造は `backend/llm_client.py:build_analysis_prompt()` で管理する。
 
 ## LLM モデル選択ガイド
 
@@ -162,3 +209,7 @@ curl -X POST http://localhost:8000/api/analyze/sync \
 | `qwen3` / `qwen2.5` | 日本語技術文書の生成精度が高く本ツールとの親和性が高い |
 | `mistral` | 軽量・高速。速度優先の場合 |
 | `llama3.3` | 汎用フォールバック |
+
+## 詳細設計書
+
+処理シーケンス図・アーキテクチャ図・API 仕様の詳細は [`docs/design.md`](docs/design.md) を参照。

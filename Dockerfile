@@ -33,8 +33,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-# アプリケーションコード
-COPY *.py ./
+# アプリケーションコード（backend/ パッケージ全体をコピー）
+COPY backend/ ./backend/
+# プロジェクトルートの CLI ラッパー
+COPY main.py ./
 
 # Stage 1 でビルドした Vue の成果物をコピー
 # → FastAPI が /app/frontend/dist を静的ファイルとして配信する
@@ -45,4 +47,5 @@ RUN mkdir -p output
 
 EXPOSE 8000
 
-CMD ["uvicorn", "api:app", "--host", "0.0.0.0", "--port", "8000"]
+# backend パッケージとして uvicorn に渡す（相対インポートが正常に解決される）
+CMD ["uvicorn", "backend.api:app", "--host", "0.0.0.0", "--port", "8000"]

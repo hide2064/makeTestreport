@@ -50,6 +50,12 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+
+# スクリプトが scripts/ 内に配置されているため、プロジェクトルート（親ディレクトリ）へ移動する。
+# docker compose コマンドは docker-compose.dev.yml のある場所（プロジェクトルート）で実行する必要がある。
+$ProjectRoot = Split-Path $PSScriptRoot -Parent
+Set-Location $ProjectRoot
+
 $ComposeFile = "docker-compose.dev.yml"
 
 # ── ヘルパー関数 ─────────────────────────────────────────────
@@ -202,7 +208,7 @@ Write-Host "  Frontend : http://localhost:5173" -ForegroundColor Green
 Write-Host "  Backend  : http://localhost:8000" -ForegroundColor Green
 Write-Host "  API Docs : http://localhost:8000/docs" -ForegroundColor Green
 Write-Host ("=" * 54) -ForegroundColor Green
-Write-Host "  停止: .\debug.ps1 -Down" -ForegroundColor DarkGray
+Write-Host "  停止: scripts\debug.ps1 -Down" -ForegroundColor DarkGray
 
 # 7. ログフォロー（-Logs 指定時）
 if ($Logs) {
