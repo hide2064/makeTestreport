@@ -77,8 +77,17 @@ if (Test-PortInUse 11434) {
 } else {
     Write-Host "   Ollama を起動しています..." -ForegroundColor DarkGray
     Start-Process -FilePath "ollama" -ArgumentList "serve" -WindowStyle Hidden
-    Start-Sleep -Seconds 3
-    Write-OK "Ollama 起動コマンド送信完了"
+    $ollamaReady = $false
+    for ($i = 1; $i -le 10; $i++) {
+        Start-Sleep -Seconds 2
+        if (Test-PortInUse 11434) { $ollamaReady = $true; break }
+        Write-Host "   Ollama 待機中... ($i/10)" -ForegroundColor DarkGray
+    }
+    if ($ollamaReady) {
+        Write-OK "Ollama 起動確認済み"
+    } else {
+        Write-Warn "Ollama の起動確認がタイムアウトしました（処理を続行します）"
+    }
 }
 
 # 4. ポート 8000 (uvicorn) の確認
@@ -91,10 +100,15 @@ Write-OK "ポート 8000 は空き"
 # 5. uvicorn 起動
 Write-Step "アプリサーバー (uvicorn) を起動"
 $uvicornPath = Join-Path $ProjectRoot ".venv\Scripts\uvicorn.exe"
-Start-Process -FilePath $uvicornPath `
-    -ArgumentList "backend.api:app --host 127.0.0.1 --port 8000" `
+$proc = Start-Process -FilePath $uvicornPath `
+    -ArgumentList "backend.api:app", "--host", "127.0.0.1", "--port", "8000" `
     -WorkingDirectory $ProjectRoot `
-    -WindowStyle Hidden
+    -WindowStyle Hidden `
+    -PassThru
+Start-Sleep -Seconds 1
+if ($proc.HasExited) {
+    Write-Fail "uvicorn がすぐに終了しました (ExitCode: $($proc.ExitCode))。venv が正しくセットアップされているか確認してください。"
+}
 Write-OK "uvicorn 起動コマンド送信完了"
 
 # 6. /api/health ポーリング（最大 15 回 × 2 秒）
