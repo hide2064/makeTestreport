@@ -41,13 +41,14 @@ from pydantic import BaseModel
 # （uvicorn backend.api:app で起動するため、パッケージとして解決される）
 from . import config
 from .analyzer import (
+    compute_passfall,
     compute_statistics,
-    plot_bar_tx_band,
-    plot_error_rate_timeseries,
-    plot_heatmap_error,
-    plot_histogram_tx_power,
-    plot_scatter_loss_tx,
+    plot_outlier_highlight,
+    plot_passfall_band,
+    plot_passfall_combination,
+    plot_scatter_channel_tx,
     plot_tx_power_boxplot,
+    plot_tx_power_by_mode,
 )
 from .llm_client import build_analysis_prompt, query_llm
 
@@ -86,52 +87,44 @@ app.add_middleware(
 
 CHART_REGISTRY: list[dict[str, str]] = [
     {
+        "id":          "passfall_combination",
+        "label":       "Combination Pass/Fail 判定（Band 別）",
+        "description": "LCDOff 基準との差分で APL 別 Pass/Fail を判定（デフォルト選択）",
+        "default":     "true",
+    },
+    {
+        "id":          "outlier_highlight",
+        "label":       "外れ値ハイライト（Band 別）",
+        "description": "IQR 法で検出した外れ値を赤でハイライト・値と APL を注記（デフォルト選択）",
+        "default":     "true",
+    },
+    {
         "id":          "boxplot_tx_power",
-        "label":       "TX Power 箱ひげ図",
-        "description": "Band 別の送信電力分布を比較（デフォルト選択）",
-        "default":     "true",
-    },
-    {
-        "id":          "timeseries_error_rate",
-        "label":       "Error Rate 時系列",
-        "description": "BER/BLER の時系列推移・スパイク強調（デフォルト選択）",
-        "default":     "true",
-    },
-    {
-        "id":          "scatter_loss_tx",
-        "label":       "Loss vs TX Power 散布図",
-        "description": "減衰設定と送信電力の相関を可視化",
+        "label":       "TX Power 箱ひげ図（Band 別）",
+        "description": "Band 別の送信電力分布（外れ値マーク付き）",
         "default":     "false",
     },
     {
-        "id":          "histogram_tx_power",
-        "label":       "TX Power ヒストグラム",
-        "description": "送信電力の度数分布（Type 別色分け）",
+        "id":          "boxplot_tx_mode",
+        "label":       "TX Power Mode 別比較",
+        "description": "送信電力モード（0/Max）別の TX Power 分布",
         "default":     "false",
     },
     {
-        "id":          "heatmap_error",
-        "label":       "Error Rate ヒートマップ",
-        "description": "Band × Loss の平均エラーレートを色表現",
-        "default":     "false",
-    },
-    {
-        "id":          "bar_tx_band",
-        "label":       "TX Power 棒グラフ（Band 別）",
-        "description": "Band 別平均 TX Power（標準偏差エラーバー付き）",
+        "id":          "scatter_channel_tx",
+        "label":       "Channel vs TX Power 散布図",
+        "description": "チャネル番号と送信電力の関係を Band 別カラーで可視化",
         "default":     "false",
     },
 ]
 
 # グラフ ID → 描画関数の対応表
-#   _generate_charts() がこのマッピングを使って描画関数を動的に呼び出す
 CHART_PLOTTERS: dict[str, Any] = {
-    "boxplot_tx_power":      plot_tx_power_boxplot,
-    "timeseries_error_rate": plot_error_rate_timeseries,
-    "scatter_loss_tx":       plot_scatter_loss_tx,
-    "histogram_tx_power":    plot_histogram_tx_power,
-    "heatmap_error":         plot_heatmap_error,
-    "bar_tx_band":           plot_bar_tx_band,
+    "passfall_combination": plot_passfall_combination,
+    "outlier_highlight":    plot_outlier_highlight,
+    "boxplot_tx_power":     plot_tx_power_boxplot,
+    "boxplot_tx_mode":      plot_tx_power_by_mode,
+    "scatter_channel_tx":   plot_scatter_channel_tx,
 }
 
 
@@ -290,7 +283,7 @@ async def analyze_async(
     file:         UploadFile = File(...,  description="MT8821C 出力 CSV または Excel"),
     model:        str        = Form(config.LLM_MODEL,
                                     description="Ollama モデル名"),
-    charts:       str        = Form("boxplot_tx_power,timeseries_error_rate",
+    charts:       str        = Form("passfall_combination,outlier_highlight",
                                     description="生成するグラフ ID をカンマ区切りで指定"),
     extra_prompt: str        = Form("",    description="追加分析の視点（省略可）"),
     skip_llm:     bool       = Form(False, description="LLM 考察をスキップする場合は true"),
@@ -389,7 +382,7 @@ def export_job(job_id: str) -> StreamingResponse:
 async def analyze_sync(
     file:         UploadFile = File(...),
     model:        str        = Form(config.LLM_MODEL),
-    charts:       str        = Form("boxplot_tx_power,timeseries_error_rate"),
+    charts:       str        = Form("passfall_combination,outlier_highlight"),
     extra_prompt: str        = Form(""),
     skip_llm:     bool       = Form(False),
 ) -> dict:
@@ -549,8 +542,9 @@ def _load_file(content: bytes, filename: str) -> pd.DataFrame:
 
     # 型変換（不正値は NaN に変換して後続処理で無視）
     df["datetime"] = pd.to_datetime(df["datetime"])
-    for col in ("tx_power", "obw", "error_rate", "loss"):
-        df[col] = pd.to_numeric(df[col], errors="coerce")
+    df["tx_power"] = pd.to_numeric(df["tx_power"], errors="coerce")
+    df["channel"]  = pd.to_numeric(df["channel"],  errors="coerce")
+    df["combination"] = df["combination"].fillna("")
     return df
 
 
@@ -562,12 +556,45 @@ def _generate_charts(df: pd.DataFrame, chart_ids: list[str]) -> list[dict]:
     各グラフを BytesIO バッファに書き出してから base64 エンコードする。
     不明な chart_id は静かにスキップする。
 
+    特例: passfall_combination は Band ごとに個別フルサイズグラフを生成する。
+    各 Band が独立したチャートエントリとして返されるため、フロントエンドでは
+    Band 数分のグラフカードが表示される。
+
     Returns
     -------
     list[dict] : [{"id": ..., "label": ..., "image_base64": ...}, ...]
     """
     results = []
     for chart_id in chart_ids:
+
+        # passfall_combination: Band ごとにフルサイズグラフを個別生成
+        if chart_id == "passfall_combination":
+            meta = next((c for c in CHART_REGISTRY if c["id"] == chart_id), None)
+            if not meta:
+                continue
+            pf = compute_passfall(df)
+            if not pf:
+                # LCDOff データ不足のフォールバック：既存関数でエラー表示グラフを生成
+                buf = io.BytesIO()
+                plot_passfall_combination(df, buf)
+                buf.seek(0)
+                results.append({
+                    "id":           chart_id,
+                    "label":        meta["label"],
+                    "image_base64": base64.b64encode(buf.read()).decode(),
+                })
+            else:
+                for band in sorted(pf.keys()):
+                    buf = io.BytesIO()
+                    plot_passfall_band(df, band, buf)
+                    buf.seek(0)
+                    results.append({
+                        "id":           f"{chart_id}_{band}",
+                        "label":        f"Pass/Fail: {band}",
+                        "image_base64": base64.b64encode(buf.read()).decode(),
+                    })
+            continue
+
         plotter = CHART_PLOTTERS.get(chart_id)
         meta    = next((c for c in CHART_REGISTRY if c["id"] == chart_id), None)
         if not plotter or not meta:
@@ -593,12 +620,18 @@ def _build_summary(df: pd.DataFrame) -> str:
 
     LLM プロンプトおよびレポートの「測定データ概要」セクションに使用する。
     """
+    mode_dist = df["tx_power_mode"].value_counts().to_dict()
+    mode_str  = ", ".join(f"{k}: {v}件" for k, v in sorted(mode_dist.items()))
+    no_combo  = int((df["combination"].str.strip() == "").sum())
+    has_combo = len(df) - no_combo
     return (
         f"- 総測定件数: {len(df):,} 件\n"
         f"- 測定期間: {df['datetime'].min().strftime('%Y-%m-%d %H:%M')}"
         f" 〜 {df['datetime'].max().strftime('%Y-%m-%d %H:%M')}\n"
         f"- 周波数種別: {', '.join(sorted(df['type'].unique()))}\n"
-        f"- Band: {', '.join(sorted(df['band'].unique()))}"
+        f"- Band: {', '.join(sorted(df['band'].unique()))}\n"
+        f"- TX Power Mode: {mode_str}\n"
+        f"- Combination（APL起動あり）: {has_combo}件 / APLなし: {no_combo}件"
     )
 
 

@@ -2,19 +2,29 @@
 # backend/analyzer.py  ―  データ読み込み・統計分析・グラフ生成
 #
 # 目的:
-#   CSV/Excel を DataFrame に読み込み、IQR 法で異常値を検出・統計を算出し、
-#   6 種のグラフを生成する。
+#   CSV を DataFrame に読み込み、IQR 法で異常値を検出・統計を算出し、
+#   5 種のグラフを生成する。
+#
+# 判定基準（Anritsu MT8821C 試験仕様）:
+#   ・TX Power は -75 dBm から開始し徐々に低下させ、端末応答消失点（-100 前後）
+#     までを測定値として使用する。
+#   ・Pass/Fail 基準:
+#     - 比較基準: 同一 Band における LCDOff の平均 TX Power
+#     - 差分 = 対象Combination平均 - LCDOff平均
+#     - 通常 APL    : 差分 <= +3 dBm → Pass
+#     - Camera 系APL: 差分 <= +5 dBm → Pass（端末内振動妨害を許容）
+#   ・外れ値は IQR 法で検出し、重要情報として別枠分析対象とする。
 #
 # output 引数の設計:
 #   各 plot_* 関数の output 引数は str（ファイルパス）または io.IOBase（BytesIO）
 #   の両方を受け付ける。
 #     - CLI (main.py) からはファイルパス文字列を渡す → PNG ファイルに保存
 #     - Web API (api.py) からは BytesIO を渡す → メモリ上で base64 エンコードする
-#   この設計により同一関数を CLI・Web API の両方から再利用できる。
 # =============================================================================
 
 import io
 import os
+from collections import Counter
 from typing import Any, Union
 
 import matplotlib
@@ -30,6 +40,20 @@ OutputTarget = Union[str, io.IOBase]
 
 
 # =============================================================================
+# Pass/Fail 判定基準定数
+# =============================================================================
+
+#: 通常 APL の Pass 許容閾値 (dBm) — LCDOff 平均との差分上限
+NORMAL_THRESHOLD: float = 3.0
+
+#: カメラ系 APL の Pass 許容閾値 (dBm) — 端末内振動妨害を考慮した拡張許容値
+CAMERA_THRESHOLD: float = 5.0
+
+#: カメラ系 APL セット（CAMERA_THRESHOLD で判定する APL 名）
+CAMERA_APLS: frozenset = frozenset({"Main Camera-Rec", "Sub Camera-Rec"})
+
+
+# =============================================================================
 # データ読み込み
 # =============================================================================
 
@@ -38,26 +62,17 @@ def load_data(csv_path: str) -> pd.DataFrame:
     CSV ファイルを読み込み、各列の型を整えて返す。
 
     期待するカラム:
-      datetime, type, band, loss, tx_power, obw, error_rate
-
-    処理内容:
-      - pd.read_csv でファイルを読み込む
-      - datetime 列を文字列から datetime64 型に変換
-      - 数値列を pd.to_numeric で変換（変換不能な値は NaN に置換）
-        ※ NaN は後続の統計処理で dropna() により除外される
+      datetime, type, band, channel, tx_power, tx_power_mode, combination
 
     Parameters
     ----------
     csv_path : 読み込む CSV ファイルのパス
-
-    Returns
-    -------
-    pd.DataFrame : 型変換済みデータフレーム
     """
     df = pd.read_csv(csv_path)
     df["datetime"] = pd.to_datetime(df["datetime"])
-    for col in ("tx_power", "obw", "error_rate", "loss"):
-        df[col] = pd.to_numeric(df[col], errors="coerce")
+    df["tx_power"] = pd.to_numeric(df["tx_power"], errors="coerce")
+    df["channel"]  = pd.to_numeric(df["channel"],  errors="coerce")
+    df["combination"] = df["combination"].fillna("")
     return df
 
 
@@ -69,28 +84,14 @@ def detect_outliers_iqr(series: pd.Series, factor: float = 1.5) -> pd.Series:
     """
     IQR（四分位範囲）法で外れ値フラグ（True/False）の Series を返す。
 
-    ■ アルゴリズム:
-      Q1 = 第1四分位数（25パーセンタイル）
-      Q3 = 第3四分位数（75パーセンタイル）
-      IQR = Q3 - Q1
-      lower = Q1 - factor × IQR
-      upper = Q3 + factor × IQR
-
-      lower 未満または upper 超の値を外れ値（True）とする。
-
-    ■ factor の選び方:
-      1.5 … 統計学の標準値（箱ひげ図のヒゲの長さと同じ定義）
-      1.0 … より厳しい検出（無線品質の厳格管理に向く）
-      2.0 … より緩い検出（測定誤差が大きい環境向き）
+    lower = Q1 - factor × IQR
+    upper = Q3 + factor × IQR
+    lower 未満または upper 超の値を外れ値（True）とする。
 
     Parameters
     ----------
-    series : 外れ値を検出したい数値 Series（NaN を含む場合は事前に dropna 推奨）
-    factor : IQR の倍率（config.ANOMALY_IQR_FACTOR を使用）
-
-    Returns
-    -------
-    pd.Series[bool] : 外れ値なら True、正常値なら False
+    series : 外れ値を検出したい数値 Series
+    factor : IQR の倍率
     """
     q1    = series.quantile(0.25)
     q3    = series.quantile(0.75)
@@ -101,62 +102,107 @@ def detect_outliers_iqr(series: pd.Series, factor: float = 1.5) -> pd.Series:
 
 
 # =============================================================================
+# Pass/Fail 判定
+# =============================================================================
+
+def compute_passfall(df: pd.DataFrame) -> dict[str, Any]:
+    """
+    Band × Combination の Pass/Fail 判定を算出する。
+
+    判定ロジック:
+      1. Band ごとに LCDOff の平均 TX Power を基準値とする
+      2. 同一 Band の他 Combination の平均 TX Power との差分を計算
+         差分 = 対象Combination平均 - LCDOff平均
+      3. 差分が閾値以内 → Pass、超過 → NG
+         通常 APL  : 閾値 = NORMAL_THRESHOLD (3.0 dBm)
+         Camera 系 : 閾値 = CAMERA_THRESHOLD (5.0 dBm)
+
+    戻り値の構造:
+      {
+        "Band1": {
+          "LCDOn": {
+            "avg": float,        # 対象Combinationの平均 TX Power
+            "lcdoff_avg": float, # LCDOff の平均 TX Power (基準値)
+            "diff": float,       # 差分 (dBm)
+            "threshold": float,  # 適用した閾値
+            "result": "Pass"|"NG",
+            "n": int,            # 対象Combinationのデータ件数
+          },
+          ...
+        },
+        ...
+      }
+
+    LCDOff データが存在しない Band はスキップする。
+    """
+    result: dict[str, Any] = {}
+
+    for band in sorted(df["band"].unique()):
+        band_df   = df[df["band"] == band]
+        lcdoff_df = band_df[band_df["combination"] == "LCDoff"]["tx_power"].dropna()
+        if lcdoff_df.empty:
+            continue
+        lcdoff_avg = float(lcdoff_df.mean())
+
+        band_result: dict[str, Any] = {}
+        for combo in sorted(band_df["combination"].unique()):
+            if not combo.strip() or combo == "LCDoff":
+                continue
+            s = band_df[band_df["combination"] == combo]["tx_power"].dropna()
+            if s.empty:
+                continue
+            combo_avg  = float(s.mean())
+            diff       = combo_avg - lcdoff_avg
+            threshold  = CAMERA_THRESHOLD if combo in CAMERA_APLS else NORMAL_THRESHOLD
+            band_result[combo] = {
+                "avg":        round(combo_avg,  3),
+                "lcdoff_avg": round(lcdoff_avg, 3),
+                "diff":       round(diff,        3),
+                "threshold":  threshold,
+                "result":     "Pass" if diff <= threshold else "NG",
+                "n":          int(len(s)),
+            }
+
+        if band_result:
+            result[band] = band_result
+
+    return result
+
+
+# =============================================================================
 # 統計サマリー算出
 # =============================================================================
 
 def compute_statistics(df: pd.DataFrame, iqr_factor: float = 1.5) -> dict[str, Any]:
     """
-    全指標の統計量と異常値情報を算出して辞書で返す。
+    全指標の統計量・Pass/Fail 判定を算出して辞書で返す。
 
-    ■ 算出内容:
-      各指標（tx_power / obw / error_rate）について:
-        - 全体統計: 平均・標準偏差・最小・最大・中央値
-        - IQR 法による異常値件数と異常値リスト
-
-      集計軸別統計:
-        - Band 別の tx_power 統計（平均・標準偏差・最小・最大）
-        - Type（LTE/CDMA）別の error_rate 統計（平均・標準偏差・最大）
-
-    ■ 戻り値の構造:
+    戻り値の構造:
       {
-        "tx_power": {
-          "mean": float, "std": float, "min": float, "max": float,
-          "median": float, "outlier_count": int, "outlier_values": list[float]
-        },
-        "obw":        { 同上 },
-        "error_rate": { 同上 },
-        "tx_power_by_band":   { "Band1": {"mean":..., "std":..., "min":..., "max":...}, ... },
-        "error_rate_by_type": { "LTE":   {"mean":..., "std":..., "max":...}, ... }
+        "tx_power": { mean, std, min, max, median, outlier_count, outlier_values },
+        "tx_power_by_band":   { Band: {mean, std, min, max}, ... },
+        "tx_power_by_mode":   { mode: {mean, std, min, max}, ... },
+        "combination_counts": { APL: int, ... },
+        "no_combination_count": int,
+        "passfall_by_band":   { Band: { Combo: {avg, lcdoff_avg, diff, threshold, result, n} } },
       }
-
-    Parameters
-    ----------
-    df         : 型変換済みデータフレーム
-    iqr_factor : IQR 倍率（config.ANOMALY_IQR_FACTOR の値を渡す）
-
-    Returns
-    -------
-    dict : 上記構造の統計情報辞書
     """
     stats: dict[str, Any] = {}
 
-    # ─ 各指標の全体統計を算出 ───────────────────────────────────────────
-    for metric in ("tx_power", "obw", "error_rate"):
-        s    = df[metric].dropna()               # NaN を除外して統計を計算
-        mask = detect_outliers_iqr(s, factor=iqr_factor)
-        stats[metric] = {
-            "mean":           round(float(s.mean()),   4),
-            "std":            round(float(s.std()),    4),
-            "min":            round(float(s.min()),    4),
-            "max":            round(float(s.max()),    4),
-            "median":         round(float(s.median()), 4),
-            "outlier_count":  int(mask.sum()),
-            # 異常値の実際の値リストを保持（LLM プロンプトでの言及・UI 表示に使用）
-            "outlier_values": [round(v, 4) for v in s[mask].tolist()],
-        }
+    # ─ TX Power 全体統計 ─────────────────────────────────────────────────────
+    s    = df["tx_power"].dropna()
+    mask = detect_outliers_iqr(s, factor=iqr_factor)
+    stats["tx_power"] = {
+        "mean":           round(float(s.mean()),    4),
+        "std":            round(float(s.std()),     4),
+        "min":            round(float(s.min()),     4),
+        "max":            round(float(s.max()),     4),
+        "median":         round(float(s.median()),  4),
+        "outlier_count":  int(mask.sum()),
+        "outlier_values": [round(v, 4) for v in s[mask].tolist()],
+    }
 
-    # ─ Band 別 TX Power 統計 ─────────────────────────────────────────────
-    # グラフの箱ひげ図と対応する形で Band ごとに分類して集計
+    # ─ Band 別 TX Power 統計 ─────────────────────────────────────────────────
     band_agg = (
         df.groupby("band")["tx_power"]
         .agg(["mean", "std", "min", "max"])
@@ -164,14 +210,24 @@ def compute_statistics(df: pd.DataFrame, iqr_factor: float = 1.5) -> dict[str, A
     )
     stats["tx_power_by_band"] = band_agg.to_dict(orient="index")
 
-    # ─ Type 別 Error Rate 統計 ───────────────────────────────────────────
-    # LTE と CDMA で品質特性が異なるため分離して集計
-    type_agg = (
-        df.groupby("type")["error_rate"]
-        .agg(["mean", "std", "max"])
-        .round(4)
+    # ─ TX Power Mode 別統計 ──────────────────────────────────────────────────
+    mode_agg = (
+        df.groupby("tx_power_mode")["tx_power"]
+        .agg(["mean", "std", "min", "max"])
+        .round(3)
     )
-    stats["error_rate_by_type"] = type_agg.to_dict(orient="index")
+    stats["tx_power_by_mode"] = mode_agg.to_dict(orient="index")
+
+    # ─ Combination（APL）別出現カウント ──────────────────────────────────────
+    all_apls: list[str] = []
+    for combo in df["combination"]:
+        if combo.strip():
+            all_apls.extend(a.strip() for a in combo.split(",") if a.strip())
+    stats["combination_counts"]   = dict(Counter(all_apls))
+    stats["no_combination_count"] = int((df["combination"].str.strip() == "").sum())
+
+    # ─ Pass/Fail 判定 ────────────────────────────────────────────────────────
+    stats["passfall_by_band"] = compute_passfall(df)
 
     return stats
 
@@ -180,12 +236,15 @@ def compute_statistics(df: pd.DataFrame, iqr_factor: float = 1.5) -> dict[str, A
 # 共通描画設定
 # =============================================================================
 
-# LTE/CDMA の識別カラー（Tableau カラーパレットに準拠）
-_TYPE_COLORS = {
-    "LTE":  "#4C72B0",   # 青系
-    "CDMA": "#DD8452",   # オレンジ系
+# TX Power Mode カラー
+_MODE_COLORS = {
+    "0":   "#4C72B0",   # 青
+    "Max": "#C44E52",   # 赤
 }
-_FALLBACK_COLOR = "#59A14F"   # 上記以外の種別が出現した場合の予備色
+_FALLBACK_COLOR = "#59A14F"
+
+# Band カラーパレット（LTE 5バンド固定）
+_BAND_PALETTE = "husl"
 
 
 # =============================================================================
@@ -196,16 +255,7 @@ def plot_tx_power_boxplot(df: pd.DataFrame, output: OutputTarget) -> None:
     """
     Band ごとの TX Power 分布を箱ひげ図で可視化する。
 
-    ■ 可視化の目的:
-      - 各バンドの送信電力が規格範囲内に収まっているかを一覧確認
-      - バンド間のばらつきの大小を視覚的に比較
-      - 外れ値（異常な TX Power）を箱の外の点として表示
-
-    ■ 描画仕様:
-      - X軸: Band（アルファベット順にソート）
-      - Y軸: TX Power (dBm)
-      - 箱の色: Type（LTE/CDMA）を色分け
-      - 外れ値: 丸マーカーで表示（透明度 60%）
+    LTE のみのため単色パレットを使用し、外れ値を明示する。
 
     Parameters
     ----------
@@ -213,12 +263,8 @@ def plot_tx_power_boxplot(df: pd.DataFrame, output: OutputTarget) -> None:
     output : 保存先（ファイルパス or BytesIO）
     """
     band_order = sorted(df["band"].unique())
+    palette    = sns.color_palette(_BAND_PALETTE, len(band_order))
 
-    # 各 Band が属する Type を特定し、対応カラーを決定
-    band_type = {b: df.loc[df["band"] == b, "type"].iloc[0] for b in band_order}
-    palette   = [_TYPE_COLORS.get(band_type[b], _FALLBACK_COLOR) for b in band_order]
-
-    # バンド数に応じてフィギュアサイズを動的に調整
     fig, ax = plt.subplots(figsize=(max(10, len(band_order) * 1.4), 6))
 
     sns.boxplot(
@@ -228,12 +274,12 @@ def plot_tx_power_boxplot(df: pd.DataFrame, output: OutputTarget) -> None:
         order=band_order,
         palette=palette,
         linewidth=1.2,
-        flierprops={"marker": "o", "markersize": 4, "alpha": 0.6},  # 外れ値スタイル
+        flierprops={"marker": "D", "markersize": 5, "alpha": 0.7,
+                    "markerfacecolor": "#e74c3c", "markeredgecolor": "#c0392b"},
         ax=ax,
     )
 
-    _add_type_legend(ax, df)   # LTE/CDMA の色凡例を追加
-    ax.set_title("TX Power Distribution per Band", fontsize=14, fontweight="bold")
+    ax.set_title("TX Power Distribution per Band (LTE)", fontsize=14, fontweight="bold")
     ax.set_xlabel("Band", fontsize=12)
     ax.set_ylabel("TX Power (dBm)", fontsize=12)
     ax.tick_params(axis="x", rotation=30)
@@ -243,70 +289,58 @@ def plot_tx_power_boxplot(df: pd.DataFrame, output: OutputTarget) -> None:
 
 
 # =============================================================================
-# グラフ 2: Error Rate 時系列
+# グラフ 2: TX Power Mode 別比較（箱ひげ図）
 # =============================================================================
 
-def plot_error_rate_timeseries(df: pd.DataFrame, output: OutputTarget) -> None:
+def plot_tx_power_by_mode(df: pd.DataFrame, output: OutputTarget) -> None:
     """
-    時系列での Error Rate（BER/BLER）推移を描画し、スパイクを強調する。
-
-    ■ 可視化の目的:
-      - 測定期間中のエラーレート変動を時系列で確認
-      - 特定期間に集中する品質劣化（スパイク）を視覚的に発見
-
-    ■ スパイク強調ロジック:
-      - 各 Type ごとに上位 5%（95パーセンタイル超）の点を
-        大きなマーカーで重ね描画して目立たせる
-      - これにより高減衰区間や異常発生時刻を素早く特定できる
+    TX Power Mode（0 / Max）別の TX Power 分布を箱ひげ図で比較する。
 
     Parameters
     ----------
-    df     : 型変換済みデータフレーム（datetime 列でソート済みを想定）
+    df     : 型変換済みデータフレーム
     output : 保存先（ファイルパス or BytesIO）
     """
-    fig, ax = plt.subplots(figsize=(14, 5))
+    mode_order = sorted(df["tx_power_mode"].unique())
+    palette    = [_MODE_COLORS.get(m, _FALLBACK_COLOR) for m in mode_order]
 
-    for freq_type, grp in df.groupby("type"):
-        grp   = grp.sort_values("datetime")   # 時系列順に並べ替え
-        color = _TYPE_COLORS.get(freq_type, _FALLBACK_COLOR)
+    fig, ax = plt.subplots(figsize=(8, 6))
 
-        # 折れ線グラフで推移を表示
-        ax.plot(
-            grp["datetime"], grp["error_rate"],
-            label=freq_type, color=color, linewidth=1.0, alpha=0.75,
-        )
+    sns.boxplot(
+        data=df,
+        x="tx_power_mode",
+        y="tx_power",
+        order=mode_order,
+        palette=palette,
+        linewidth=1.2,
+        flierprops={"marker": "D", "markersize": 5, "alpha": 0.7,
+                    "markerfacecolor": "#e74c3c", "markeredgecolor": "#c0392b"},
+        ax=ax,
+    )
 
-        # 上位 5% を超えるスパイク点をマーカーで強調表示
-        threshold = grp["error_rate"].quantile(0.95)
-        spikes    = grp[grp["error_rate"] > threshold]
-        if not spikes.empty:
-            ax.scatter(
-                spikes["datetime"], spikes["error_rate"],
-                color=color, s=25, zorder=5, alpha=0.9, label=f"{freq_type} spike",
-            )
-
-    ax.set_title("Error Rate (BER/BLER) Time Series", fontsize=14, fontweight="bold")
-    ax.set_xlabel("DateTime", fontsize=12)
-    ax.set_ylabel("Error Rate (%)", fontsize=12)
-    ax.legend(title="Type")
-    ax.grid(linestyle="--", alpha=0.35)
-    plt.xticks(rotation=30)
+    handles = [
+        mpatches.Patch(color=_MODE_COLORS.get(m, _FALLBACK_COLOR), label=f"Mode: {m}")
+        for m in mode_order
+    ]
+    ax.legend(handles=handles, title="Mode", loc="upper right")
+    ax.set_title("TX Power by Power Mode (0 vs Max)", fontsize=14, fontweight="bold")
+    ax.set_xlabel("TX Power Mode", fontsize=12)
+    ax.set_ylabel("TX Power (dBm)", fontsize=12)
+    ax.grid(axis="y", linestyle="--", alpha=0.4)
     plt.tight_layout()
     _save(fig, output)
 
 
 # =============================================================================
-# グラフ 3: Loss vs TX Power 散布図
+# グラフ 3: Channel vs TX Power 散布図
 # =============================================================================
 
-def plot_scatter_loss_tx(df: pd.DataFrame, output: OutputTarget) -> None:
+def plot_scatter_channel_tx(df: pd.DataFrame, output: OutputTarget) -> None:
     """
-    Loss（X軸）vs TX Power（Y軸）の散布図を Band 別カラーで描画する。
+    Channel（X軸）vs TX Power（Y軸）の散布図を Band 別カラーで描画する。
 
-    ■ 可視化の目的:
-      - 減衰量と送信電力の相関関係を可視化
-      - Band ごとに傾向が異なる場合（特定バンドで補正特性が違うなど）を発見
-      - 同一 Loss 設定での Band 間 TX Power ばらつきを確認
+    チャネル番号と送信電力の関係（-75 → -100 の測定進行）を
+    Band 別に可視化する。
 
     Parameters
     ----------
@@ -314,158 +348,322 @@ def plot_scatter_loss_tx(df: pd.DataFrame, output: OutputTarget) -> None:
     output : 保存先（ファイルパス or BytesIO）
     """
     bands   = sorted(df["band"].unique())
-    # Band 数に応じた HUSL カラーパレット（視覚的に区別しやすい均等色相分布）
     palette = sns.color_palette("husl", len(bands))
 
-    fig, ax = plt.subplots(figsize=(10, 6))
+    fig, ax = plt.subplots(figsize=(13, 7))
 
     for band, color in zip(bands, palette):
         sub = df[df["band"] == band]
         ax.scatter(
-            sub["loss"], sub["tx_power"],
+            sub["channel"], sub["tx_power"],
             label=band, color=color,
-            alpha=0.65, s=40, edgecolors="white", linewidths=0.4,
+            alpha=0.70, s=55, edgecolors="white", linewidths=0.5,
         )
 
-    ax.set_title("Loss vs TX Power (by Band)", fontsize=14, fontweight="bold")
-    ax.set_xlabel("Loss (dB)", fontsize=12)
-    ax.set_ylabel("TX Power (dBm)", fontsize=12)
-    ax.legend(title="Band", bbox_to_anchor=(1.02, 1), loc="upper left", fontsize=9)
+    ax.set_title("Channel vs TX Power (by Band)", fontsize=15, fontweight="bold")
+    ax.set_xlabel("Channel (EARFCN)", fontsize=13)
+    ax.set_ylabel("TX Power (dBm)", fontsize=13)
+    ax.legend(
+        title="Band", title_fontsize=11, fontsize=11,
+        bbox_to_anchor=(1.01, 1), loc="upper left", borderaxespad=0,
+    )
+    ax.tick_params(labelsize=11)
     ax.grid(linestyle="--", alpha=0.4)
     plt.tight_layout()
     _save(fig, output)
 
 
 # =============================================================================
-# グラフ 4: TX Power ヒストグラム
+# グラフ 4: Combination Pass/Fail 判定（Band 別サブプロット）
 # =============================================================================
 
-def plot_histogram_tx_power(df: pd.DataFrame, output: OutputTarget) -> None:
+def plot_passfall_combination(df: pd.DataFrame, output: OutputTarget) -> None:
     """
-    TX Power の度数分布ヒストグラムを Type 別に重ね描画する。
+    Combination（APL）ごとの Pass/Fail 判定を Band 別サブプロットで可視化する。
 
-    ■ 可視化の目的:
-      - TX Power の分布形状（正規分布からのずれ、多峰性など）を確認
-      - LTE と CDMA の送信電力分布の差異を比較
-      - 極端に離れた値（外れ値）の存在感を視覚的に確認
+    ■ 判定基準（同一 Band 内）:
+      - 基準値    : LCDOff の平均 TX Power
+      - 差分      : 対象Combination平均 - LCDOff平均 (dBm)
+      - 通常 APL  : 差分 <= +3 dBm → Pass（緑）/ 超過 → NG（赤）
+      - Camera 系 : 差分 <= +5 dBm → Pass（緑）/ 超過 → NG（赤）
+
+    ■ グラフ構成:
+      - Band ごとにサブプロット（最大 3 列）
+      - 棒グラフ: LCDOff からの差分 (dBm)
+      - 水平ライン: +3 dBm（通常閾値）・+5 dBm（Camera 閾値）
 
     Parameters
     ----------
     df     : 型変換済みデータフレーム
     output : 保存先（ファイルパス or BytesIO）
     """
-    fig, ax = plt.subplots(figsize=(10, 5))
+    pf = compute_passfall(df)
 
-    for freq_type, grp in df.groupby("type"):
-        color = _TYPE_COLORS.get(freq_type, _FALLBACK_COLOR)
-        # alpha=0.6 で重ね描画しても両方の分布が見えるようにする
-        ax.hist(
-            grp["tx_power"].dropna(), bins=30,
-            label=freq_type, color=color, alpha=0.6, edgecolor="white", linewidth=0.5,
+    if not pf:
+        fig, ax = plt.subplots(figsize=(8, 5))
+        ax.text(0.5, 0.5, "LCDOff データが不足しています", ha="center", va="center",
+                fontsize=13, transform=ax.transAxes)
+        _save(fig, output)
+        return
+
+    bands  = sorted(pf.keys())
+    n_cols = min(len(bands), 3)
+    n_rows = (len(bands) + n_cols - 1) // n_cols
+
+    fig, axes = plt.subplots(
+        n_rows, n_cols,
+        figsize=(7 * n_cols, 5.5 * n_rows),
+        squeeze=False,
+    )
+    fig.suptitle(
+        "Combination Pass/Fail Judgment by Band\n"
+        "(Δ TX Power from LCDOff baseline  |  ▲+3 dBm normal limit  |  ▲+5 dBm camera limit)",
+        fontsize=13, fontweight="bold",
+    )
+
+    for idx, band in enumerate(bands):
+        row, col = divmod(idx, n_cols)
+        ax       = axes[row][col]
+        band_pf  = pf[band]
+
+        combos     = sorted(band_pf.keys())
+        diffs      = [band_pf[c]["diff"]      for c in combos]
+        results    = [band_pf[c]["result"]     for c in combos]
+        thresholds = [band_pf[c]["threshold"]  for c in combos]
+        ns         = [band_pf[c]["n"]          for c in combos]
+
+        bar_colors = ["#2ecc71" if r == "Pass" else "#e74c3c" for r in results]
+
+        bars = ax.bar(
+            combos, diffs,
+            color=bar_colors,
+            edgecolor="white",
+            linewidth=0.8,
+            alpha=0.85,
         )
 
-    ax.set_title("TX Power Distribution (Histogram)", fontsize=14, fontweight="bold")
-    ax.set_xlabel("TX Power (dBm)", fontsize=12)
-    ax.set_ylabel("Count", fontsize=12)
-    ax.legend(title="Type")
-    ax.grid(axis="y", linestyle="--", alpha=0.4)
+        # 閾値ライン
+        ax.axhline(y=NORMAL_THRESHOLD, color="#e67e22", linestyle="--",
+                   linewidth=1.8, label=f"+{NORMAL_THRESHOLD:.0f} dBm (Normal APL limit)", alpha=0.9)
+        ax.axhline(y=CAMERA_THRESHOLD, color="#c0392b", linestyle=":",
+                   linewidth=1.8, label=f"+{CAMERA_THRESHOLD:.0f} dBm (Camera APL limit)", alpha=0.9)
+        ax.axhline(y=0, color="black", linestyle="-", linewidth=0.8, alpha=0.4)
+
+        # 棒に差分・件数・判定を注記
+        for bar, diff, res, n in zip(bars, diffs, results, ns):
+            sign  = "+" if diff >= 0 else ""
+            color = "#1a7a42" if res == "Pass" else "#922b21"
+            y_pos = diff + 0.05 if diff >= 0 else diff - 0.05
+            va    = "bottom" if diff >= 0 else "top"
+            ax.text(
+                bar.get_x() + bar.get_width() / 2, y_pos,
+                f"{sign}{diff:.2f} dBm\n[{res}]  n={n}",
+                ha="center", va=va,
+                fontsize=8.5, fontweight="bold", color=color,
+            )
+
+        ax.set_title(f"Band: {band}", fontsize=12, fontweight="bold")
+        ax.set_xlabel("Combination (APL)", fontsize=10)
+        ax.set_ylabel("Δ TX Power from LCDOff (dBm)", fontsize=10)
+        ax.tick_params(axis="x", rotation=30, labelsize=9)
+        ax.grid(axis="y", linestyle="--", alpha=0.35)
+        ax.legend(fontsize=8, loc="upper left")
+
+        # Y 軸余白（ラベルが入る高さを確保）
+        y_vals = diffs + [NORMAL_THRESHOLD, CAMERA_THRESHOLD, 0]
+        y_margin = max(abs(max(y_vals) - min(y_vals)) * 0.4, 0.5)
+        ax.set_ylim(min(y_vals) - y_margin, max(y_vals) + y_margin * 1.5)
+
+    # 未使用サブプロットを非表示
+    for idx in range(len(bands), n_rows * n_cols):
+        row, col = divmod(idx, n_cols)
+        axes[row][col].set_visible(False)
+
     plt.tight_layout()
     _save(fig, output)
 
 
 # =============================================================================
-# グラフ 5: Error Rate ヒートマップ（Band × Loss）
+# グラフ 4b: Combination Pass/Fail 判定（シングルバンド・フルサイズ）
 # =============================================================================
 
-def plot_heatmap_error(df: pd.DataFrame, output: OutputTarget) -> None:
+def plot_passfall_band(df: pd.DataFrame, band: str, output: OutputTarget) -> None:
     """
-    Band（行）× Loss（列）の平均 Error Rate をヒートマップで可視化する。
+    特定 Band の Combination Pass/Fail 判定を他グラフと同じフルサイズで可視化する。
 
-    ■ 可視化の目的:
-      - どの Band × Loss の組み合わせでエラーレートが高くなるかを一覧確認
-      - 特定 Band の高減衰時における品質劣化の顕著さを比較
-      - テスト条件の網羅性確認（未テストのセルが空白で現れる）
+    plot_passfall_combination のシングルバンド版。
+    Web API から Band ごとに個別チャートとして呼び出す用途。
 
-    ■ 実装ノート:
-      - pivot_table で Band-Loss の二次元集計を行い、平均値で色分け
-      - 色マップ "YlOrRd"（黄→橙→赤）で値が大きいほど危険色になる
-      - annot=True で各セルに数値を表示（3桁小数）
+    ■ 判定基準（同一 Band 内）:
+      - 基準値    : LCDOff の平均 TX Power
+      - 差分      : 対象Combination平均 - LCDOff平均 (dBm)
+      - 通常 APL  : 差分 <= +3 dBm → Pass（緑）/ 超過 → NG（赤）
+      - Camera 系 : 差分 <= +5 dBm → Pass（緑）/ 超過 → NG（赤）
 
     Parameters
     ----------
     df     : 型変換済みデータフレーム
+    band   : 対象 Band 名（例: "Band1"）
     output : 保存先（ファイルパス or BytesIO）
     """
-    # Band × Loss の平均 Error Rate を算出（ピボット集計）
-    pivot = df.pivot_table(
-        values="error_rate", index="band", columns="loss", aggfunc="mean"
+    pf      = compute_passfall(df)
+    band_pf = pf.get(band, {})
+
+    if not band_pf:
+        fig, ax = plt.subplots(figsize=(10, 6))
+        ax.text(0.5, 0.5, f"No LCDOff data for {band}",
+                ha="center", va="center", fontsize=13, transform=ax.transAxes)
+        _save(fig, output)
+        return
+
+    combos     = sorted(band_pf.keys())
+    diffs      = [band_pf[c]["diff"]      for c in combos]
+    results    = [band_pf[c]["result"]    for c in combos]
+    ns         = [band_pf[c]["n"]         for c in combos]
+    lcdoff_avg = band_pf[combos[0]]["lcdoff_avg"]
+
+    bar_colors = ["#2ecc71" if r == "Pass" else "#e74c3c" for r in results]
+
+    fig, ax = plt.subplots(figsize=(max(9, len(combos) * 1.8 + 2), 6))
+
+    bars = ax.bar(
+        combos, diffs,
+        color=bar_colors, edgecolor="white", linewidth=0.8, alpha=0.85,
     )
-    nrows, ncols = pivot.shape
 
-    # 行・列数に応じてフィギュアサイズを動的調整
-    fig, ax = plt.subplots(figsize=(max(7, ncols * 1.2), max(4, nrows * 0.8)))
+    # 閾値ライン
+    ax.axhline(y=NORMAL_THRESHOLD, color="#e67e22", linestyle="--",
+               linewidth=1.8, label=f"+{NORMAL_THRESHOLD:.0f} dBm (Normal APL limit)", alpha=0.9)
+    ax.axhline(y=CAMERA_THRESHOLD, color="#c0392b", linestyle=":",
+               linewidth=1.8, label=f"+{CAMERA_THRESHOLD:.0f} dBm (Camera APL limit)", alpha=0.9)
+    ax.axhline(y=0, color="black", linestyle="-", linewidth=0.8, alpha=0.4)
 
-    sns.heatmap(
-        pivot,
-        annot=True,                              # セルに数値を表示
-        fmt=".3f",                               # 小数 3 桁
-        cmap="YlOrRd",                           # 値大 = 赤（危険）
-        linewidths=0.5,                          # セル境界線
-        ax=ax,
-        cbar_kws={"label": "Mean Error Rate (%)"},
+    # 棒に差分・件数・判定を注記
+    for bar, diff, res, n in zip(bars, diffs, results, ns):
+        sign  = "+" if diff >= 0 else ""
+        color = "#1a7a42" if res == "Pass" else "#922b21"
+        y_pos = diff + 0.05 if diff >= 0 else diff - 0.05
+        va    = "bottom" if diff >= 0 else "top"
+        ax.text(
+            bar.get_x() + bar.get_width() / 2, y_pos,
+            f"{sign}{diff:.2f} dBm\n[{res}]  n={n}",
+            ha="center", va=va, fontsize=10, fontweight="bold", color=color,
+        )
+
+    ax.set_title(
+        f"Combination Pass/Fail — {band}\n"
+        f"(Baseline: LCDOff avg = {lcdoff_avg:.2f} dBm"
+        f"  |  ▲+{NORMAL_THRESHOLD:.0f} dBm normal limit"
+        f"  |  ▲+{CAMERA_THRESHOLD:.0f} dBm camera limit)",
+        fontsize=13, fontweight="bold",
     )
+    ax.set_xlabel("Combination (APL)", fontsize=12)
+    ax.set_ylabel("Δ TX Power from LCDOff (dBm)", fontsize=12)
+    ax.tick_params(axis="x", rotation=30, labelsize=10)
+    ax.grid(axis="y", linestyle="--", alpha=0.35)
+    ax.legend(fontsize=10, loc="upper left")
 
-    ax.set_title("Mean Error Rate Heatmap (Band × Loss)", fontsize=14, fontweight="bold")
-    ax.set_xlabel("Loss (dB)", fontsize=12)
-    ax.set_ylabel("Band", fontsize=12)
+    # Y 軸余白
+    y_vals   = diffs + [NORMAL_THRESHOLD, CAMERA_THRESHOLD, 0]
+    y_margin = max(abs(max(y_vals) - min(y_vals)) * 0.4, 0.5)
+    ax.set_ylim(min(y_vals) - y_margin, max(y_vals) + y_margin * 1.5)
+
     plt.tight_layout()
     _save(fig, output)
 
 
 # =============================================================================
-# グラフ 6: Band 別平均 TX Power 棒グラフ
+# グラフ 5: 外れ値ハイライト散布図
 # =============================================================================
 
-def plot_bar_tx_band(df: pd.DataFrame, output: OutputTarget) -> None:
+def plot_outlier_highlight(df: pd.DataFrame, output: OutputTarget,
+                           iqr_factor: float = 1.5) -> None:
     """
-    Band 別の平均 TX Power を棒グラフで表示する（エラーバー = 標準偏差）。
+    全測定値を Band 別にプロットし、IQR 法で検出した外れ値を赤ダイヤモンドで
+    ハイライトする。外れ値には値・Band・Combination を注記する。
 
-    ■ 可視化の目的:
-      - 各 Band の平均送信電力を一覧比較
-      - エラーバー（標準偏差）でばらつきの大きさを確認
-      - 規格上限（TX_POWER_MAX_DBM）と視覚的に比較しやすい形式
+    ■ 目的:
+      - 外れ値（アンテナ異常・測定エラー等）を一覧視覚化
+      - 正常値（薄灰）と外れ値（赤）を明確に区別
+      - Combination（APL）との関連性を確認
 
     Parameters
     ----------
-    df     : 型変換済みデータフレーム
-    output : 保存先（ファイルパス or BytesIO）
+    df         : 型変換済みデータフレーム
+    output     : 保存先（ファイルパス or BytesIO）
+    iqr_factor : IQR 倍率（デフォルト 1.5）
     """
-    band_order = sorted(df["band"].unique())
+    s           = df["tx_power"].dropna()
+    outlier_mask = detect_outliers_iqr(s, factor=iqr_factor)
+    outlier_idx  = outlier_mask[outlier_mask].index
 
-    # Band ごとに所属 Type, 平均, 標準偏差, カラーを算出
-    band_type = {b: df.loc[df["band"] == b, "type"].iloc[0] for b in band_order}
-    means  = [df.loc[df["band"] == b, "tx_power"].mean() for b in band_order]
-    stds   = [df.loc[df["band"] == b, "tx_power"].std()  for b in band_order]
-    colors = [_TYPE_COLORS.get(band_type[b], _FALLBACK_COLOR) for b in band_order]
+    df = df.copy()
+    df["is_outlier"] = False
+    df.loc[df.index.intersection(outlier_idx), "is_outlier"] = True
 
-    fig, ax = plt.subplots(figsize=(max(10, len(band_order) * 1.4), 6))
+    band_order  = sorted(df["band"].unique())
+    band_to_x   = {b: i for i, b in enumerate(band_order)}
+    n_outliers  = int(df["is_outlier"].sum())
 
-    ax.bar(
-        band_order, means,
-        yerr=stds,           # エラーバーに標準偏差を使用
-        color=colors,
-        edgecolor="white",
-        linewidth=0.8,
-        capsize=5,           # エラーバーのキャップ幅
-        alpha=0.85,
+    fig, ax = plt.subplots(figsize=(max(10, len(band_order) * 1.5), 7))
+
+    # 正常値（散布）
+    normal = df[~df["is_outlier"]]
+    ax.scatter(
+        normal["band"].map(band_to_x),
+        normal["tx_power"],
+        color="#95a5a6", alpha=0.25, s=20, label="Normal",
+        zorder=2,
     )
 
-    _add_type_legend(ax, df)
-    ax.set_title("Mean TX Power per Band (± Std Dev)", fontsize=14, fontweight="bold")
+    # 外れ値（強調）
+    outliers = df[df["is_outlier"]]
+    if not outliers.empty:
+        ax.scatter(
+            outliers["band"].map(band_to_x),
+            outliers["tx_power"],
+            color="#e74c3c", alpha=0.90, s=90,
+            marker="D", edgecolors="#922b21", linewidths=0.8,
+            label=f"Outlier ({n_outliers} pts)",
+            zorder=4,
+        )
+        # 注記（外れ値が多い場合は上位 20 件のみ）
+        annotated = outliers.nlargest(20, "tx_power")
+        for _, r in annotated.iterrows():
+            x     = band_to_x[r["band"]]
+            combo = r["combination"] if r["combination"].strip() else "No APL"
+            ax.annotate(
+                f"{r['tx_power']:.2f} dBm\n{combo}",
+                xy=(x, r["tx_power"]),
+                xytext=(8, 4), textcoords="offset points",
+                fontsize=7.5, color="#922b21",
+                bbox=dict(boxstyle="round,pad=0.2", fc="white",
+                          ec="#e74c3c", alpha=0.75),
+                arrowprops=dict(arrowstyle="-", color="#e74c3c", lw=0.8),
+            )
+
+    # IQR 境界ライン
+    q1 = float(s.quantile(0.25))
+    q3 = float(s.quantile(0.75))
+    iqr = q3 - q1
+    upper_fence = q3 + iqr_factor * iqr
+    lower_fence = q1 - iqr_factor * iqr
+    ax.axhline(upper_fence, color="#e67e22", linestyle="--", linewidth=1.5,
+               alpha=0.7, label=f"IQR Upper ({upper_fence:.2f} dBm)")
+    ax.axhline(lower_fence, color="#3498db", linestyle="--", linewidth=1.5,
+               alpha=0.7, label=f"IQR Lower ({lower_fence:.2f} dBm)")
+
+    ax.set_xticks(range(len(band_order)))
+    ax.set_xticklabels(band_order, fontsize=11, rotation=30)
+    ax.set_title(
+        f"TX Power Outlier Analysis — IQR Method (factor={iqr_factor})\n"
+        f"Outliers: {n_outliers} / Total: {len(s)}",
+        fontsize=13, fontweight="bold",
+    )
     ax.set_xlabel("Band", fontsize=12)
-    ax.set_ylabel("Mean TX Power (dBm)", fontsize=12)
-    ax.tick_params(axis="x", rotation=30)
-    ax.grid(axis="y", linestyle="--", alpha=0.4)
+    ax.set_ylabel("TX Power (dBm)", fontsize=12)
+    ax.legend(fontsize=10, loc="upper right")
+    ax.grid(axis="y", linestyle="--", alpha=0.35)
     plt.tight_layout()
     _save(fig, output)
 
@@ -474,42 +672,12 @@ def plot_bar_tx_band(df: pd.DataFrame, output: OutputTarget) -> None:
 # 内部ユーティリティ
 # =============================================================================
 
-def _add_type_legend(ax: plt.Axes, df: pd.DataFrame) -> None:
-    """
-    グラフに Type（LTE/CDMA）のカラー凡例を追加する。
-
-    データに含まれる Type のみ凡例に表示するため、
-    df["type"] に存在する種別のみを対象とする。
-    """
-    handles = [
-        mpatches.Patch(color=c, label=t)
-        for t, c in _TYPE_COLORS.items()
-        if t in df["type"].values
-    ]
-    ax.legend(handles=handles, title="Type", loc="upper right")
-
-
 def _save(fig: plt.Figure, output: OutputTarget) -> None:
-    """
-    グラフをファイルパスまたは BytesIO バッファに保存する。
-
-    ■ 分岐ロジック:
-      - output が write メソッドを持つ（BytesIO など）場合:
-        → format="png" を明示してメモリ上の PNG データとして書き込む
-        → Web API がこのバッファを base64 エンコードして返す
-      - output が文字列の場合:
-        → ファイルシステムに PNG として保存する
-        → 出力ディレクトリが存在しない場合は自動作成する
-
-    dpi=150 は品質とファイルサイズのバランスを考慮した値。
-    bbox_inches="tight" で軸ラベルや凡例が切れないようにする。
-    """
+    """グラフをファイルパスまたは BytesIO バッファに保存する。"""
     if hasattr(output, "write"):
-        # BytesIO などのバッファへ書き込む（Web API 向け）
         fig.savefig(output, dpi=150, bbox_inches="tight", format="png")
     else:
-        # ファイルパスへ保存（CLI 向け）
         os.makedirs(os.path.dirname(str(output)) or ".", exist_ok=True)
         fig.savefig(str(output), dpi=150, bbox_inches="tight")
         print(f"[analyzer] グラフを保存しました → {output}")
-    plt.close(fig)   # メモリリーク防止のため Figure オブジェクトを明示的に解放
+    plt.close(fig)

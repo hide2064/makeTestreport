@@ -3,11 +3,11 @@
 #
 # 目的:
 #   実機 CSV がない状態でツールを試すためのダミーデータを生成する。
-#   LTE 5バンド + CDMA 2バンドの測定値を模擬し、意図的な外れ値と
-#   エラースパイクを挿入することで異常値検出の動作確認ができる。
+#   LTE 5バンド + CDMA 2バンドの測定値を模擬し、意図的な外れ値を
+#   挿入することで異常値検出の動作確認ができる。
 #
 # 出力 CSV カラム:
-#   datetime, type, band, loss, tx_power, obw, error_rate
+#   datetime, type, band, channel, tx_power, tx_power_mode, combination
 # =============================================================================
 
 import os
@@ -18,31 +18,29 @@ import numpy as np
 import pandas as pd
 
 
-# ─── 各バンドの設計値 ─────────────────────────────────────────────────────────
-# キー: バンド名
-# 値  : (TX Power平均[dBm], 標準偏差[dBm], OBW基準値[MHz])
-#
-# TX Power はバンドごとの実機典型値、OBW はチャネル帯域幅規格値を使用。
-_BAND_PARAMS: dict[str, tuple[float, float, float]] = {
-    # LTE バンド (3GPP TS 36.101 ベース)
-    "Band1":  (20.5, 1.2, 10.0),   # 2.1 GHz帯 — 日本の標準的 LTE バンド
-    "Band3":  (20.8, 1.0, 10.0),   # 1.8 GHz帯
-    "Band7":  (19.8, 1.5, 20.0),   # 2.6 GHz帯 — 広帯域 20 MHz
-    "Band21": (20.2, 0.9,  5.0),   # 1.5 GHz帯 — NTTドコモ系
-    "Band28": (20.0, 1.3, 10.0),   # 700 MHz帯 — プラチナバンド
-    # CDMA2000 バンド
-    "BC0":    (21.0, 1.4,  1.25),  # 800 MHz帯 CDMA2000
-    "BC6":    (20.6, 1.2,  1.25),  # 2.1 GHz帯 CDMA2000
-}
-
-# 周波数種別 → 所属バンドのマッピング
+# ─── 周波数種別 → 所属バンドのマッピング（LTE のみ）────────────────────────
 _BANDS_BY_TYPE: dict[str, list[str]] = {
-    "LTE":  ["Band1", "Band3", "Band7", "Band21", "Band28"],
-    "CDMA": ["BC0", "BC6"],
+    "LTE": ["Band1", "Band3", "Band7", "Band21", "Band28"],
 }
 
-# MT8821C の減衰設定ステップ候補値 (dB)
-_LOSS_CANDIDATES = [0, 3, 6, 10, 20, 30]
+# ─── バンド別チャネル番号候補（LTE EARFCN: 3GPP TS 36.101 Table 5.7.3-1 より）──
+_BAND_CHANNELS: dict[str, list[int]] = {
+    "Band1":  [18, 100, 200, 300, 400, 500, 599],   # 2.1 GHz帯
+    "Band3":  [1200, 1350, 1500, 1650, 1800, 1949],  # 1.8 GHz帯
+    "Band7":  [2750, 2900, 3050, 3200, 3350, 3449],  # 2.6 GHz帯
+    "Band21": [1475, 1500, 1525, 1550, 1575],        # 1.5 GHz帯
+    "Band28": [9210, 9300, 9435, 9550, 9659],        # 700 MHz帯
+}
+
+# ─── 送信電力モード ──────────────────────────────────────────────────────────
+_TX_POWER_MODES = ["0", "Max"]
+
+# ─── 測定中に起動しているスマートフォンAPL ──────────────────────────────────
+_APL_LIST = [
+    "LCDoff", "LCDOn", "Flash",
+    "Main Camera-Rec", "Sub Camera-Rec",
+    "Vibrate", "Music",
+]
 
 
 def generate_sample_data(
@@ -53,13 +51,15 @@ def generate_sample_data(
     """
     MT8821C 測定結果を模擬したサンプル CSV を生成する。
 
-    ■ 外れ値の挿入ロジック:
-      - インデックス 30, 75, 120, 165 番のレコードに ±8～10 dBm のオフセットを加算
-      - これにより IQR 法の異常値検出が正しく動作するかを確認できる
+    ■ TX Power 分布ロジック:
+      - -100 dBm を基準として +6 dBm の範囲（-100 〜 -94 dBm）
+      - Beta(1, 8) 分布でスケールするため -100 付近に集中し、
+        +6 側（-94 dBm）に近いほどレコード数が少ない（Error 値域）
+      - インデックス 30, 75, 120, 165 番に意図的な外れ値（+4〜+5 dBm 追加）を挿入
 
-    ■ Error Rate スパイクのロジック:
-      - レコード 100～119 番と loss >= 20 dB の区間で指数分布の平均を大きくする
-      - 時系列グラフのスパイク強調マーカーが表示されることを確認できる
+    ■ Combination ロジック:
+      - 0〜3 個の APL をランダムに組み合わせる
+      - 確率: 0個(30%) / 1個(40%) / 2個(20%) / 3個(10%)
 
     Parameters
     ----------
@@ -71,12 +71,15 @@ def generate_sample_data(
     -------
     pd.DataFrame : datetime 列が datetime64 型に変換されたデータフレーム
     """
-    # 乱数シードを固定して同じ入力で同じデータが生成されるようにする
     random.seed(seed)
     np.random.seed(seed)
 
-    # 外れ値を挿入するインデックスとオフセット量のマッピング
-    outlier_map = dict(zip([30, 75, 120, 165], [8, -10, 9, -8]))
+    # 外れ値インデックス → 追加オフセット (dBm)
+    outlier_map = {30: 4.5, 75: 5.2, 120: 4.8, 165: 5.5}
+
+    # combination 個数の重み (0個, 1個) ― 各レコードは APL 1項目のみ
+    combo_counts = [0, 1]
+    combo_weights = [0.30, 0.70]
 
     start_time = datetime(2024, 1, 15, 8, 0, 0)
     records = []
@@ -85,38 +88,34 @@ def generate_sample_data(
         # ─ 測定条件をランダムに決定 ─────────────────────────────────────
         freq_type = random.choice(list(_BANDS_BY_TYPE.keys()))
         band      = random.choice(_BANDS_BY_TYPE[freq_type])
-        tx_mean, tx_std, obw_base = _BAND_PARAMS[band]
+        channel   = random.choice(_BAND_CHANNELS[band])
 
         # 測定日時は前レコードから約 3 分後（微小揺らぎ付き）
-        ts   = start_time + timedelta(minutes=i * 3 + random.randint(0, 2))
-        loss = random.choice(_LOSS_CANDIDATES)
+        ts = start_time + timedelta(minutes=i * 3 + random.randint(0, 2))
 
         # ─ TX Power を生成 ──────────────────────────────────────────────
-        # バンド設計値を中心とした正規分布でばらつきを再現
-        tx_power = np.random.normal(tx_mean, tx_std)
+        # Beta(1, 8) × 6 → -100 dBm に集中し +6（-94 dBm）側が希少
+        tx_base = -100.0 + float(np.random.beta(1, 8)) * 6.0
         if i in outlier_map:
-            tx_power += outlier_map[i]   # 意図的な外れ値を注入
-        tx_power = round(tx_power, 2)
+            tx_base += outlier_map[i]   # 意図的な外れ値を注入
+        tx_power = round(tx_base, 2)
 
-        # ─ OBW を生成 ─────────────────────────────────────────────────
-        # OBW は規格値まわりに微小なばらつき（標準偏差 0.04 MHz）
-        obw = round(obw_base + np.random.normal(0, 0.04), 3)
+        # ─ 送信電力モードを決定 ──────────────────────────────────────
+        tx_power_mode = random.choice(_TX_POWER_MODES)
 
-        # ─ Error Rate を生成 ─────────────────────────────────────────
-        # 指数分布を使用: 通常は低め、スパイク区間・高減衰時は高め
-        if 100 <= i < 120 or loss >= 20:
-            error_rate = round(float(np.random.exponential(0.4)), 4)   # スパイク
-        else:
-            error_rate = round(float(np.random.exponential(0.03)), 4)  # 通常
+        # ─ Combination（同時起動 APL）を決定 ─────────────────────────
+        # 1レコードにつき APL は最大1項目（空文字 = APLなし）
+        n_apls = random.choices(combo_counts, weights=combo_weights, k=1)[0]
+        combination = random.choice(_APL_LIST) if n_apls == 1 else ""
 
         records.append({
-            "datetime":   ts.strftime("%Y-%m-%d %H:%M:%S"),
-            "type":       freq_type,
-            "band":       band,
-            "loss":       loss,
-            "tx_power":   tx_power,
-            "obw":        obw,
-            "error_rate": error_rate,
+            "datetime":      ts.strftime("%Y-%m-%d %H:%M:%S"),
+            "type":          freq_type,
+            "band":          band,
+            "channel":       channel,
+            "tx_power":      tx_power,
+            "tx_power_mode": tx_power_mode,
+            "combination":   combination,
         })
 
     df = pd.DataFrame(records)

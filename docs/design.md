@@ -13,11 +13,12 @@
    - 5-4. フロントエンド状態遷移
 6. [API 仕様](#6-api-仕様)
 7. [データ仕様](#7-データ仕様)
-8. [グラフ種別一覧](#8-グラフ種別一覧)
-9. [設定値一覧](#9-設定値一覧)
-10. [異常値検出アルゴリズム（IQR 法）](#10-異常値検出アルゴリズムiqr-法)
-11. [Docker 構成](#11-docker-構成)
-12. [モジュール依存関係](#12-モジュール依存関係)
+8. [Pass/Fail 判定仕様](#8-passfail-判定仕様)
+9. [グラフ種別一覧](#9-グラフ種別一覧)
+10. [設定値一覧](#10-設定値一覧)
+11. [異常値検出アルゴリズム（IQR 法）](#11-異常値検出アルゴリズムiqr-法)
+12. [Docker 構成](#12-docker-構成)
+13. [モジュール依存関係](#13-モジュール依存関係)
 
 ---
 
@@ -25,6 +26,9 @@
 
 Anritsu MT8821C 無線機測定器が出力する CSV データを読み込み、統計分析・グラフ生成・
 Local LLM（Ollama）による技術考察レポートを自動生成するツール。
+
+LTE 5 バンド（Band1 / Band3 / Band7 / Band21 / Band28）の TX Power 測定に特化し、
+Combination（同時起動 APL）ごとの Pass/Fail 判定を自動算出する。
 
 | 実行形式 | 説明 |
 |---|---|
@@ -63,10 +67,11 @@ makeTestreport/
 ├── backend/                   # Python バックエンド・CLI 共通パッケージ
 │   ├── __init__.py            # パッケージ初期化（空）
 │   ├── config.py              # 全設定値の集約（LLMモデル・IQR倍率・出力パス等）
-│   ├── generate_sample_data.py# MT8821C 形式のサンプル CSV 生成（異常値挿入済み）
-│   ├── analyzer.py            # CSV 読み込み・IQR 異常値検出・統計算出・グラフ生成 6 種
+│   ├── generate_sample_data.py# MT8821C 形式のサンプル CSV 生成（LTE のみ・異常値挿入済み）
+│   ├── analyzer.py            # CSV 読み込み・IQR 異常値検出・Pass/Fail 判定・グラフ生成 5 種
 │   ├── llm_client.py          # Ollama への問い合わせ・プロンプト構築
 │   ├── report_generator.py    # Markdown レポート生成（CLI 専用）
+│   ├── excel_exporter.py      # Excel レポート生成（Web API の Export 機能）
 │   ├── api.py                 # FastAPI バックエンド（非同期ジョブ管理・REST API）
 │   └── main.py                # CLI メインフロー（argparse 処理）
 │
@@ -93,8 +98,8 @@ makeTestreport/
 └── output/                    # 分析結果出力先（CLI 使用時・gitignore 対象）
     ├── report.md
     ├── tx_power_boxplot.png
-    ├── error_rate_timeseries.png
-    └── sample_data.csv
+    ├── tx_power_by_mode.png
+    └── sample_data_01.csv
 ```
 
 ---
@@ -117,10 +122,11 @@ makeTestreport/
 │  │  api.py ─────────────────────────────────────────  │  │
 │  │  (FastAPI)   │ 共通呼び出し                         │  │
 │  │              ▼                                     │  │
-│  │  analyzer.py ─── IQR 異常値検出・統計算出            │  │
-│  │             └──  グラフ生成 6 種（PNG / BytesIO）   │  │
+│  │  analyzer.py ─── IQR 異常値検出・Pass/Fail 判定     │  │
+│  │             └──  グラフ生成 5 種（PNG / BytesIO）   │  │
 │  │  llm_client.py ─ プロンプト構築・Ollama 呼び出し    │  │
 │  │  report_generator.py ─ Markdown レポート生成       │  │
+│  │  excel_exporter.py ── Excel レポート生成            │  │
 │  │  config.py ─── 設定値（IQR倍率・LLMモデル等）       │  │
 │  └────────────────────────────────────────────────────┘  │
 └──────────────────────────────┬──────────────────────────┘
@@ -128,7 +134,7 @@ makeTestreport/
                                │ OLLAMA_HOST 環境変数で接続先切替
 ┌──────────────────────────────▼──────────────────────────┐
 │                   Ollama (Local LLM)                     │
-│   gemma4 / qwen3 / mistral / llama3.3 等                 │
+│   gemma4:e4b / qwen3:8b / mistral 等                     │
 │   ポート: 11434                                           │
 └─────────────────────────────────────────────────────────┘
 ```
@@ -156,18 +162,18 @@ sequenceDiagram
         Ana-->>Main: DataFrame
     else --csv 省略（サンプル生成）
         Main->>Gen: generate_sample_data(output_path)
-        Gen->>FS: output/sample_data.csv 保存
-        Gen-->>Main: DataFrame（200件・異常値挿入済み）
+        Gen->>FS: output/sample_data_01.csv 保存
+        Gen-->>Main: DataFrame（200件・LTE のみ・異常値挿入済み）
     end
 
     Main->>Ana: compute_statistics(df, iqr_factor=1.5)
-    Note over Ana: TX Power / OBW / Error Rate の<br/>平均・標準偏差・IQR異常値を算出
+    Note over Ana: TX Power 全体・Band 別・Mode 別の<br/>平均・標準偏差・IQR 異常値を算出<br/>+ compute_passfall() で Pass/Fail 判定
     Ana-->>Main: stats dict
 
     Main->>Ana: plot_tx_power_boxplot(df, path)
     Ana->>FS: output/tx_power_boxplot.png 保存
-    Main->>Ana: plot_error_rate_timeseries(df, path)
-    Ana->>FS: output/error_rate_timeseries.png 保存
+    Main->>Ana: plot_tx_power_by_mode(df, path)
+    Ana->>FS: output/tx_power_by_mode.png 保存
 
     alt --no-llm 指定なし
         Main->>LLM: build_analysis_prompt(stats, df_summary)
@@ -215,11 +221,12 @@ sequenceDiagram
     Ana-->>BG: DataFrame
 
     BG->>Ana: compute_statistics(df, iqr_factor)
+    Note over Ana: TX Power 統計 + compute_passfall()<br/>Band × Combination の Pass/Fail 判定
     Ana-->>BG: stats dict
 
-    BG->>Ana: plotter(df, BytesIO) × N種
-    Note over Ana: BytesIO に描画 → base64 エンコード
-    Ana-->>BG: image_base64 リスト
+    BG->>Ana: _generate_charts(df, chart_ids)
+    Note over Ana: passfall_combination は Band 数分<br/>個別フルサイズグラフを生成する
+    Ana-->>BG: image_base64 リスト（Band 数に応じて可変）
 
     alt skip_llm = false
         BG->>LLM: build_analysis_prompt(stats, df_summary, extra_prompt)
@@ -303,24 +310,31 @@ stateDiagram-v2
 
 ### GET /api/models
 
-Ollama にインストール済みのモデル一覧を返す。
+Ollama にインストール済みのモデル一覧を返す。推奨モデルリストにインストール状態を付加する。
 
-**レスポンス（正常）:**
+**レスポンス:**
 ```json
 {
-  "models": ["gemma4", "qwen3", "mistral"],
-  "default": "gemma4"
+  "models": [
+    {"name": "gemma4:e4b", "description": "デフォルト推奨...", "installed": true},
+    {"name": "qwen3:8b",   "description": "日本語高品質...",   "installed": false}
+  ],
+  "default": "gemma4:e4b",
+  "warning": null
 }
 ```
 
-**レスポンス（Ollama 未起動）:**
-```json
-{
-  "models": ["gemma4"],
-  "default": "gemma4",
-  "warning": "Ollama 未起動の可能性があります: ..."
-}
-```
+---
+
+### POST /api/models/pull
+
+指定モデルのダウンロード（ollama pull）をバックグラウンドで開始する。
+
+**リクエスト (form):** `model=gemma4:e4b`
+
+**レスポンス:** `{"pull_job_id": "xxxxxxxx-..."}`
+
+ポーリング: `GET /api/models/pull/{pull_job_id}` → `{"status": "pulling"|"done"|"error", "model": "..."}`
 
 ---
 
@@ -331,9 +345,11 @@ Ollama にインストール済みのモデル一覧を返す。
 **レスポンス:**
 ```json
 [
-  {"id": "boxplot_tx_power", "label": "TX Power 箱ひげ図", "description": "...", "default": "true"},
-  {"id": "timeseries_error_rate", "label": "Error Rate 時系列", "description": "...", "default": "true"},
-  ...
+  {"id": "passfall_combination", "label": "Combination Pass/Fail 判定（Band 別）", "description": "...", "default": "true"},
+  {"id": "outlier_highlight",    "label": "外れ値ハイライト（Band 別）",           "description": "...", "default": "true"},
+  {"id": "boxplot_tx_power",     "label": "TX Power 箱ひげ図（Band 別）",          "description": "...", "default": "false"},
+  {"id": "boxplot_tx_mode",      "label": "TX Power Mode 別比較",                  "description": "...", "default": "false"},
+  {"id": "scatter_channel_tx",   "label": "Channel vs TX Power 散布図",            "description": "...", "default": "false"}
 ]
 ```
 
@@ -345,13 +361,13 @@ Ollama にインストール済みのモデル一覧を返す。
 
 **リクエスト（multipart/form-data）:**
 
-| フィールド | 型 | 必須 | 説明 |
-|---|---|---|---|
-| `file` | File | Yes | CSV または Excel |
-| `model` | string | No | Ollama モデル名（デフォルト: `gemma4`） |
-| `charts` | string | No | グラフ ID をカンマ区切り（デフォルト: `boxplot_tx_power,timeseries_error_rate`） |
-| `extra_prompt` | string | No | 追加分析の視点（省略可） |
-| `skip_llm` | bool | No | LLM スキップ（デフォルト: false） |
+| フィールド | 型 | 必須 | デフォルト | 説明 |
+|---|---|---|---|---|
+| `file` | File | Yes | — | CSV または Excel |
+| `model` | string | No | `gemma4:e4b` | Ollama モデル名 |
+| `charts` | string | No | `passfall_combination,outlier_highlight` | グラフ ID をカンマ区切り |
+| `extra_prompt` | string | No | `""` | 追加分析の視点 |
+| `skip_llm` | bool | No | `false` | LLM 考察をスキップ |
 
 **レスポンス:**
 ```json
@@ -366,7 +382,7 @@ Ollama にインストール済みのモデル一覧を返す。
 
 **レスポンス（処理中）:**
 ```json
-{"status": "processing", "progress": "LLM 考察中 (モデル: gemma4)...", "result": null, "error": null}
+{"status": "processing", "progress": "LLM 考察中 (モデル: gemma4:e4b)...", "result": null, "error": null}
 ```
 
 **レスポンス（完了）:**
@@ -377,21 +393,46 @@ Ollama にインストール済みのモデル一覧を返す。
   "result": {
     "df_summary": "- 総測定件数: 200 件\n- ...",
     "statistics": {
-      "tx_power": {"mean": 12.5, "std": 3.2, "min": -5.1, "max": 34.0, "median": 12.0,
-                   "outlier_count": 4, "outlier_values": [-5.1, 34.0, ...]},
-      "obw": {...},
-      "error_rate": {...},
-      "tx_power_by_band": {"Band1": {...}, "Band3": {...}},
-      "error_rate_by_type": {"LTE": {...}, "CDMA": {...}}
+      "tx_power": {
+        "mean": -98.5, "std": 1.2, "min": -100.0, "max": -94.5, "median": -98.7,
+        "outlier_count": 4, "outlier_values": [-94.5, -94.8]
+      },
+      "tx_power_by_band": {
+        "Band1":  {"mean": -98.4, "std": 1.1, "min": -100.0, "max": -95.0},
+        "Band3":  {"mean": -98.6, "std": 1.3, "min": -100.0, "max": -94.5}
+      },
+      "tx_power_by_mode": {
+        "0":   {"mean": -98.5, "std": 1.2, "min": -100.0, "max": -94.8},
+        "Max": {"mean": -98.4, "std": 1.1, "min": -100.0, "max": -94.5}
+      },
+      "combination_counts": {"LCDOn": 45, "Flash": 30},
+      "no_combination_count": 60,
+      "passfall_by_band": {
+        "Band1": {
+          "LCDOn": {
+            "avg": -98.2, "lcdoff_avg": -98.8, "diff": 0.6,
+            "threshold": 3.0, "result": "Pass", "n": 12
+          }
+        }
+      }
     },
     "charts": [
-      {"id": "boxplot_tx_power", "label": "TX Power 箱ひげ図", "image_base64": "iVBORw..."}
+      {"id": "passfall_combination_Band1", "label": "Pass/Fail: Band1", "image_base64": "iVBOR..."},
+      {"id": "passfall_combination_Band3", "label": "Pass/Fail: Band3", "image_base64": "iVBOR..."}
     ],
     "llm_analysis": "## 考察\n..."
   },
   "error": null
 }
 ```
+
+---
+
+### GET /api/jobs/{job_id}/export
+
+完了した分析ジョブの結果を Excel ファイルとしてダウンロードする。
+
+**レスポンス:** `application/vnd.openxmlformats-officedocument.spreadsheetml.sheet`
 
 ---
 
@@ -405,8 +446,8 @@ Ollama にインストール済みのモデル一覧を返す。
 ```bash
 curl -X POST http://localhost:8000/api/analyze/sync \
   -F "file=@measurement.csv" \
-  -F "model=gemma4" \
-  -F "charts=boxplot_tx_power,timeseries_error_rate,heatmap_error" \
+  -F "model=gemma4:e4b" \
+  -F "charts=passfall_combination,outlier_highlight" \
   -F "extra_prompt=Band7 の特異傾向を重点的に分析してください" \
   -F "skip_llm=false"
 ```
@@ -420,32 +461,108 @@ curl -X POST http://localhost:8000/api/analyze/sync \
 | カラム | 型 | 説明 | 例 |
 |---|---|---|---|
 | `datetime` | str / datetime | 試験日時 | `2024-01-15 10:30:00` |
-| `type` | str | 周波数種別 | `LTE` / `CDMA` |
-| `band` | str | バンド名 | `Band1`, `Band3`, `BC0` |
-| `loss` | float | 減衰設定 (dB) | `0.0` 〜 `30.0` |
-| `tx_power` | float | 送信電力 (dBm) | `-40.0` 〜 `26.0` |
-| `obw` | float | 占有帯域幅 (MHz) | `1.4` 〜 `20.0` |
-| `error_rate` | float | BER/BLER (%) | `0.0000` 〜 `100.0` |
+| `type` | str | 周波数種別（LTE のみ） | `LTE` |
+| `band` | str | バンド名 | `Band1`, `Band3`, `Band7`, `Band21`, `Band28` |
+| `channel` | int | EARFCN チャネル番号（3GPP TS 36.101 準拠） | `100`, `1500` |
+| `tx_power` | float | 送信電力 (dBm)。-75 dBm から開始し -100 dBm 付近まで低下 | `-98.5` |
+| `tx_power_mode` | str | 送信電力モード | `0` / `Max` |
+| `combination` | str | 同時起動 APL 名（1 件のみ or 空文字） | `LCDoff`, `Flash`, `""` |
 
-### 無線規格参考閾値（`config.py` で設定）
+### Combination（同時起動 APL）一覧
 
-| 指標 | 下限 | 上限 | 準拠規格 |
-|---|---|---|---|
-| TX Power | -40.0 dBm | 26.0 dBm | 3GPP TS 36.101 / CDMA2000 |
-| Error Rate | — | 1.0 % | 3GPP TS 36.101 / CDMA2000 |
+| APL 名 | 種別 | Pass/Fail 閾値 |
+|---|---|---|
+| `LCDoff` | 基準値（ベースライン） | — |
+| `LCDOn` | 通常 | +3 dBm |
+| `Flash` | 通常 | +3 dBm |
+| `Vibrate` | 通常 | +3 dBm |
+| `Music` | 通常 | +3 dBm |
+| `Main Camera-Rec` | Camera 系 | +5 dBm |
+| `Sub Camera-Rec` | Camera 系 | +5 dBm |
+
+### Band と EARFCN チャネル番号（LTE）
+
+| Band | 周波数帯 | EARFCN 範囲（例） |
+|---|---|---|
+| Band1 | 2.1 GHz | 18, 100, 200, 300, 400, 500, 599 |
+| Band3 | 1.8 GHz | 1200, 1350, 1500, 1650, 1800, 1949 |
+| Band7 | 2.6 GHz | 2750, 2900, 3050, 3200, 3350, 3449 |
+| Band21 | 1.5 GHz | 1475, 1500, 1525, 1550, 1575 |
+| Band28 | 700 MHz | 9210, 9300, 9435, 9550, 9659 |
 
 ---
 
-## 8. グラフ種別一覧
+## 8. Pass/Fail 判定仕様
+
+### 試験方法
+
+Anritsu MT8821C を使用し、TX Power を -75 dBm から徐々に低下させ、
+端末応答が消失した時点（-100 dBm 前後）までの値をアンテナ性能値として評価する。
+
+### 判定ロジック（`compute_passfall` in `analyzer.py`）
+
+```
+1. Band ごとに LCDOff の平均 TX Power を基準値 (baseline) とする
+2. 同一 Band の他 Combination の平均 TX Power との差分を計算
+   差分 = 対象Combination 平均 - LCDOff 平均
+3. 差分が閾値以内 → Pass、超過 → NG
+```
+
+| Combination 種別 | 閾値 | 理由 |
+|---|---|---|
+| 通常 APL | 差分 ≤ +3 dBm → Pass | 標準アンテナ性能許容値 |
+| Camera 系 APL | 差分 ≤ +5 dBm → Pass | 端末内振動・消費電力増加を許容 |
+
+### 判定結果の構造（`passfall_by_band`）
+
+```python
+{
+  "Band1": {
+    "LCDOn": {
+      "avg":        float,   # 対象Combination の平均 TX Power (dBm)
+      "lcdoff_avg": float,   # LCDOff の平均 TX Power・基準値 (dBm)
+      "diff":       float,   # 差分 = avg - lcdoff_avg (dBm)
+      "threshold":  float,   # 適用した閾値（3.0 or 5.0）
+      "result":     str,     # "Pass" または "NG"
+      "n":          int,     # 対象 Combination のデータ件数
+    },
+    ...
+  },
+  ...
+}
+```
+
+LCDOff データが存在しない Band はスキップする。
+
+---
+
+## 9. グラフ種別一覧
+
+### チャート選択肢
 
 | ID | 関数名（analyzer.py） | 説明 | デフォルト選択 |
 |---|---|---|---|
-| `boxplot_tx_power` | `plot_tx_power_boxplot` | Band 別 TX Power 箱ひげ図 | Yes |
-| `timeseries_error_rate` | `plot_error_rate_timeseries` | Error Rate 時系列（スパイク強調） | Yes |
-| `scatter_loss_tx` | `plot_scatter_loss_tx` | Loss vs TX Power 散布図（Band 別カラー） | No |
-| `histogram_tx_power` | `plot_histogram_tx_power` | TX Power ヒストグラム（Type 別） | No |
-| `heatmap_error` | `plot_heatmap_error` | Error Rate ヒートマップ（Band × Loss） | No |
-| `bar_tx_band` | `plot_bar_tx_band` | Band 別平均 TX Power 棒グラフ（標準偏差付き） | No |
+| `passfall_combination` | `plot_passfall_band` × Band 数 | Combination Pass/Fail 棒グラフ（Band ごとに個別フルサイズ） | Yes |
+| `outlier_highlight` | `plot_outlier_highlight` | IQR 外れ値を赤ダイヤモンドでハイライト（Band 別散布図） | Yes |
+| `boxplot_tx_power` | `plot_tx_power_boxplot` | Band 別 TX Power 箱ひげ図 | No |
+| `boxplot_tx_mode` | `plot_tx_power_by_mode` | TX Power Mode 別比較（0 vs Max） | No |
+| `scatter_channel_tx` | `plot_scatter_channel_tx` | Channel vs TX Power 散布図（Band 別カラー） | No |
+
+### `passfall_combination` の特例動作
+
+`passfall_combination` を選択した場合、`_generate_charts()` は Band 数分の個別チャートを生成する。
+チャートの `id` は `passfall_combination_{Band名}` 形式になる。
+
+```
+入力: chart_id = "passfall_combination"
+出力: [
+  {"id": "passfall_combination_Band1",  "label": "Pass/Fail: Band1",  ...},
+  {"id": "passfall_combination_Band3",  "label": "Pass/Fail: Band3",  ...},
+  {"id": "passfall_combination_Band7",  "label": "Pass/Fail: Band7",  ...},
+  {"id": "passfall_combination_Band21", "label": "Pass/Fail: Band21", ...},
+  {"id": "passfall_combination_Band28", "label": "Pass/Fail: Band28", ...},
+]
+```
 
 ### グラフ出力のデュアルモード設計
 
@@ -461,36 +578,35 @@ curl -X POST http://localhost:8000/api/analyze/sync \
 
 ---
 
-## 9. 設定値一覧
+## 10. 設定値一覧
 
 `backend/config.py` にすべての設定値を集約している。値を変更する場合はこのファイルのみ編集する。
 
 | 定数名 | デフォルト値 | 説明 |
 |---|---|---|
 | `ANOMALY_IQR_FACTOR` | `1.5` | IQR 法の倍率（低いほど厳しく検出） |
-| `LLM_MODEL` | `"gemma4"` | デフォルト Ollama モデル名 |
+| `LLM_MODEL` | `"gemma4:e4b"` | デフォルト Ollama モデル名 |
 | `LLM_TEMPERATURE` | `0.3` | LLM 生成温度（低いほど安定・再現性高） |
 | `OUTPUT_DIR` | `"output"` | CLI 出力ディレクトリ |
 | `REPORT_FILENAME` | `"report.md"` | レポートファイル名 |
-| `GRAPH_BOX_FILENAME` | `"tx_power_boxplot.png"` | 箱ひげ図ファイル名 |
-| `GRAPH_TIMESERIES_FILENAME` | `"error_rate_timeseries.png"` | 時系列グラフファイル名 |
+| `GRAPH_BOX_FILENAME` | `"tx_power_boxplot.png"` | Band 別箱ひげ図ファイル名 |
+| `GRAPH_MODE_FILENAME` | `"tx_power_by_mode.png"` | Mode 別箱ひげ図ファイル名 |
 | `SAMPLE_CSV_FILENAME` | `"sample_data.csv"` | 自動生成サンプルデータ名 |
-| `TX_POWER_MAX_DBM` | `26.0` | TX Power 上限閾値 (dBm) |
-| `TX_POWER_MIN_DBM` | `-40.0` | TX Power 下限閾値 (dBm) |
-| `ERROR_RATE_MAX_PCT` | `1.0` | Error Rate 許容上限 (%) |
 
 ### 推奨 LLM モデル
 
 | モデル | 特徴 |
 |---|---|
-| `gemma4` | デフォルト。多言語・構造化推論。本ツールとの相性良好 |
-| `qwen3` / `qwen2.5` | 日本語技術文書の品質が特に高い |
+| `gemma4:e4b` | **デフォルト**。量子化版で軽量高速・多言語対応。本ツールとの相性良好 |
+| `gemma4` | gemma4 フルサイズ。より高精度だが要スペック |
+| `qwen3:8b` | 日本語技術文書の品質が高い。**推奨 Qwen**（バランス重視） |
+| `qwen3:14b` | qwen3 高精度版。VRAM に余裕がある場合に推奨 |
+| `qwen2.5:7b` | 軽量 Qwen。速度優先かつ日本語品質を求める場合 |
 | `mistral` | 軽量・高速。速度優先の場合 |
-| `llama3.3` | 汎用フォールバック |
 
 ---
 
-## 10. 異常値検出アルゴリズム（IQR 法）
+## 11. 異常値検出アルゴリズム（IQR 法）
 
 ### アルゴリズム概要
 
@@ -528,7 +644,7 @@ def detect_outliers_iqr(series, factor=1.5):
 
 ---
 
-## 11. Docker 構成
+## 12. Docker 構成
 
 ### 本番環境（`docker-compose.yml`）
 
@@ -592,14 +708,13 @@ Stage 2: python:3.11-slim (app)
 
 ---
 
-## 12. モジュール依存関係
+## 13. モジュール依存関係
 
 ```
 main.py (root wrapper)
   └─ backend.main
        ├─ backend.config
        ├─ backend.analyzer
-       │    └─ backend.config（IQR FACTOR 参照）
        ├─ backend.generate_sample_data
        ├─ backend.llm_client
        │    └─ ollama（外部ライブラリ）
@@ -608,7 +723,16 @@ main.py (root wrapper)
 backend.api (FastAPI)
   ├─ backend.config
   ├─ backend.analyzer
-  └─ backend.llm_client
+  │    ├─ compute_statistics
+  │    ├─ compute_passfall
+  │    ├─ plot_passfall_band        ← passfall_combination 用（Band ごと個別グラフ）
+  │    ├─ plot_passfall_combination ← CLI / フォールバック用（全 Band 一括）
+  │    ├─ plot_outlier_highlight
+  │    ├─ plot_tx_power_boxplot
+  │    ├─ plot_tx_power_by_mode
+  │    └─ plot_scatter_channel_tx
+  ├─ backend.llm_client
+  └─ backend.excel_exporter         ← Excel エクスポート（Export ボタン）
 
 backend.report_generator
   └─ （標準ライブラリのみ: os, datetime）
@@ -619,4 +743,4 @@ backend.generate_sample_data
 
 ---
 
-*このドキュメントは [makeTestreport](https://github.com/hide2064/makeTestreport) プロジェクトの設計書です。*
+*このドキュメントは makeTestreport プロジェクトの設計書です。*

@@ -8,10 +8,11 @@
 #   {
 #     "df_summary":   str,
 #     "statistics":   {
-#       "tx_power":        {mean, std, min, max, median, outlier_count},
-#       "obw":             {mean, std, min, max, median, outlier_count},
-#       "error_rate":      {mean, std, min, max, median, outlier_count},
-#       "tx_power_by_band": {band_name: {mean, std, min, max}},
+#       "tx_power":            {mean, std, min, max, median, outlier_count},
+#       "tx_power_by_band":    {band_name: {mean, std, min, max}},
+#       "tx_power_by_mode":    {"0": {mean, std, min, max}, "Max": {...}},
+#       "combination_counts":  {apl_name: count},
+#       "no_combination_count": int,
 #     },
 #     "charts":       [{"id": str, "label": str, "image_base64": str}, ...],
 #     "llm_analysis": str,  # Markdown テキスト
@@ -104,8 +105,8 @@ def _write_summary(ws, row: int, df_summary: str) -> int:
 
 def _write_statistics(ws, row: int, stats: dict) -> int:
     """統計サマリーと Band別TX Power 表を書き込む。"""
-    # ── 統計サマリー ─────────────────────────────────────────────────────
-    ws[f"A{row}"] = "【統計サマリー】"
+    # ── TX Power 統計サマリー ────────────────────────────────────────────
+    ws[f"A{row}"] = "【TX Power 統計サマリー】"
     ws[f"A{row}"].font = _HEADER_FONT
     row += 1
 
@@ -116,23 +117,16 @@ def _write_statistics(ws, row: int, stats: dict) -> int:
         cell.fill  = _HEADER_FILL
     row += 1
 
-    metrics = [
-        ("TX Power",   "dBm", stats.get("tx_power",   {})),
-        ("OBW",        "MHz", stats.get("obw",        {})),
-        ("Error Rate", "%",   stats.get("error_rate", {})),
-    ]
-    for label, unit, data in metrics:
-        ws.cell(row=row, column=1, value=label)
-        ws.cell(row=row, column=2, value=unit)
-        ws.cell(row=row, column=3, value=data.get("mean"))
-        ws.cell(row=row, column=4, value=data.get("std"))
-        ws.cell(row=row, column=5, value=data.get("min"))
-        ws.cell(row=row, column=6, value=data.get("max"))
-        ws.cell(row=row, column=7, value=data.get("median"))
-        ws.cell(row=row, column=8, value=data.get("outlier_count"))
-        row += 1
-
-    row += 1  # 空白行
+    tx = stats.get("tx_power", {})
+    ws.cell(row=row, column=1, value="TX Power")
+    ws.cell(row=row, column=2, value="dBm")
+    ws.cell(row=row, column=3, value=tx.get("mean"))
+    ws.cell(row=row, column=4, value=tx.get("std"))
+    ws.cell(row=row, column=5, value=tx.get("min"))
+    ws.cell(row=row, column=6, value=tx.get("max"))
+    ws.cell(row=row, column=7, value=tx.get("median"))
+    ws.cell(row=row, column=8, value=tx.get("outlier_count"))
+    row += 2  # +1 空白行
 
     # ── Band別 TX Power 表 ──────────────────────────────────────────────
     ws[f"A{row}"] = "【Band別 TX Power (dBm)】"
@@ -155,6 +149,50 @@ def _write_statistics(ws, row: int, stats: dict) -> int:
         row += 1
 
     row += 1  # 空白行
+
+    # ── TX Power Mode別統計 ──────────────────────────────────────────────
+    ws[f"A{row}"] = "【TX Power Mode別統計 (dBm)】"
+    ws[f"A{row}"].font = _HEADER_FONT
+    row += 1
+
+    mode_headers = ["Mode", "平均", "標準偏差", "最小値", "最大値"]
+    for col_idx, h in enumerate(mode_headers, 1):
+        cell = ws.cell(row=row, column=col_idx, value=h)
+        cell.font = _HEADER_FONT
+        cell.fill = _HEADER_FILL
+    row += 1
+
+    for mode, s in stats.get("tx_power_by_mode", {}).items():
+        ws.cell(row=row, column=1, value=mode)
+        ws.cell(row=row, column=2, value=s.get("mean"))
+        ws.cell(row=row, column=3, value=s.get("std"))
+        ws.cell(row=row, column=4, value=s.get("min"))
+        ws.cell(row=row, column=5, value=s.get("max"))
+        row += 1
+
+    row += 1  # 空白行
+
+    # ── Combination（APL）別出現件数 ────────────────────────────────────
+    ws[f"A{row}"] = "【Combination（APL）別出現件数】"
+    ws[f"A{row}"].font = _HEADER_FONT
+    row += 1
+
+    combo_headers = ["APL", "件数"]
+    for col_idx, h in enumerate(combo_headers, 1):
+        cell = ws.cell(row=row, column=col_idx, value=h)
+        cell.font = _HEADER_FONT
+        cell.fill = _HEADER_FILL
+    row += 1
+
+    combo_counts = stats.get("combination_counts", {})
+    for apl, cnt in sorted(combo_counts.items(), key=lambda x: -x[1]):
+        ws.cell(row=row, column=1, value=apl)
+        ws.cell(row=row, column=2, value=cnt)
+        row += 1
+    ws.cell(row=row, column=1, value="APLなし")
+    ws.cell(row=row, column=2, value=stats.get("no_combination_count", 0))
+    row += 2  # +1 空白行
+
     return row
 
 

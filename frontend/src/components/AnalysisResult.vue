@@ -126,9 +126,7 @@ const coreMetrics = computed(() => {
   if (!props.result) return {}
   const s = props.result.statistics
   return {
-    tx_power:   { label: 'TX Power',   unit: 'dBm', data: s.tx_power   },
-    obw:        { label: 'OBW',        unit: 'MHz', data: s.obw        },
-    error_rate: { label: 'Error Rate', unit: '%',   data: s.error_rate },
+    tx_power: { label: 'TX Power', unit: 'dBm', data: s.tx_power },
   }
 })
 

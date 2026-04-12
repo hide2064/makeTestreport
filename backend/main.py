@@ -42,8 +42,8 @@ from . import config
 from .analyzer import (
     compute_statistics,
     load_data,
-    plot_error_rate_timeseries,
     plot_tx_power_boxplot,
+    plot_tx_power_by_mode,
 )
 from .generate_sample_data import generate_sample_data
 from .llm_client import build_analysis_prompt, query_llm
@@ -155,8 +155,6 @@ def main() -> None:
     print(f"\n[2/4] 統計分析中 (IQR factor={config.ANOMALY_IQR_FACTOR})...")
     stats = compute_statistics(df, iqr_factor=config.ANOMALY_IQR_FACTOR)
     print(f"      TX Power  異常値: {stats['tx_power']['outlier_count']} 件")
-    print(f"      OBW       異常値: {stats['obw']['outlier_count']} 件")
-    print(f"      Error Rate異常値: {stats['error_rate']['outlier_count']} 件")
 
     # =========================================================================
     # Step 3: グラフ生成
@@ -164,10 +162,10 @@ def main() -> None:
     #   Web API では同じ関数を BytesIO と組み合わせて base64 返却に使う（dual-mode）。
     # =========================================================================
     print("\n[3/4] グラフ生成中...")
-    boxplot_path    = os.path.join(out, config.GRAPH_BOX_FILENAME)
-    timeseries_path = os.path.join(out, config.GRAPH_TIMESERIES_FILENAME)
-    plot_tx_power_boxplot(df, boxplot_path)        # Band 別 TX Power 箱ひげ図
-    plot_error_rate_timeseries(df, timeseries_path) # Error Rate 時系列
+    boxplot_path = os.path.join(out, config.GRAPH_BOX_FILENAME)
+    mode_path    = os.path.join(out, "graph_tx_mode.png")
+    plot_tx_power_boxplot(df, boxplot_path)   # Band 別 TX Power 箱ひげ図
+    plot_tx_power_by_mode(df, mode_path)      # Mode 別 TX Power 箱ひげ図
 
     # =========================================================================
     # Step 4: LLM 考察
@@ -194,7 +192,7 @@ def main() -> None:
         stats=stats,
         llm_analysis=llm_text,
         boxplot_path=boxplot_path,
-        timeseries_path=timeseries_path,
+        mode_path=mode_path,
         output_path=report_path,
         df_summary=df_summary,
         llm_model=args.model if not args.no_llm else "（スキップ）",
@@ -206,7 +204,7 @@ def main() -> None:
     print("=" * 55)
     print(f"  レポート   : {report_path}")
     print(f"  グラフ(1)  : {boxplot_path}")
-    print(f"  グラフ(2)  : {timeseries_path}")
+    print(f"  グラフ(2)  : {mode_path}")
     print()
 
 

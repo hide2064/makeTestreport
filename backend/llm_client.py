@@ -46,8 +46,6 @@ def build_analysis_prompt(
     extra_prompt : ユーザーが追加した分析視点（空文字の場合は無視）
     """
     tx = stats["tx_power"]
-    obw = stats["obw"]
-    err = stats["error_rate"]
 
     # Band 別 TX Power テーブル
     band_lines = [
@@ -57,12 +55,23 @@ def build_analysis_prompt(
     ]
     band_block = "\n".join(band_lines) or "  （データなし）"
 
-    # Type 別 Error Rate テーブル
-    type_lines = [
-        f"  - {t}: 平均={s['mean']:.4f}%, 標準偏差={s['std']:.4f}%, 最大={s['max']:.4f}%"
-        for t, s in stats.get("error_rate_by_type", {}).items()
+    # TX Power Mode 別テーブル
+    mode_lines = [
+        f"  - Mode {mode}: 平均={s['mean']:.2f} dBm, 標準偏差={s['std']:.2f},"
+        f" 最小={s['min']:.2f}, 最大={s['max']:.2f}"
+        for mode, s in stats.get("tx_power_by_mode", {}).items()
     ]
-    type_block = "\n".join(type_lines) or "  （データなし）"
+    mode_block = "\n".join(mode_lines) or "  （データなし）"
+
+    # Combination（APL）別出現回数テーブル
+    combo_counts = stats.get("combination_counts", {})
+    no_combo     = stats.get("no_combination_count", 0)
+    combo_lines  = [
+        f"  - {apl}: {cnt} 件"
+        for apl, cnt in sorted(combo_counts.items(), key=lambda x: -x[1])
+    ]
+    combo_lines.append(f"  - APLなし: {no_combo} 件")
+    combo_block = "\n".join(combo_lines) or "  （データなし）"
 
     # TX Power 異常値の文字列化
     outlier_str = (
@@ -71,10 +80,32 @@ def build_analysis_prompt(
         else "  異常値なし"
     )
 
+    # Pass/Fail 判定テーブル
+    pf_lines: list[str] = []
+    for band, combos in stats.get("passfall_by_band", {}).items():
+        pf_lines.append(f"  [{band}]  基準(LCDOff平均): {next(iter(combos.values()))['lcdoff_avg']:.2f} dBm")
+        for combo, r in combos.items():
+            thr_note = "Camera許容+5" if r["threshold"] == 5.0 else "通常許容+3"
+            pf_lines.append(
+                f"    - {combo}: 平均={r['avg']:.2f} dBm,"
+                f" Δ={r['diff']:+.2f} dBm ({thr_note}) → {r['result']}  [n={r['n']}]"
+            )
+    pf_block = "\n".join(pf_lines) or "  （LCDOff データ不足のため判定不可）"
+
     prompt = f"""\
-以下は Anritsu MT8821C による無線機器測定データの統計分析結果です。
-無線技術者・品質保証エンジニアの視点で、測定値が規格内かどうか、
-および特異な傾向がないかを考察してください。
+以下は Anritsu MT8821C による LTE 無線機器測定データの統計分析結果です。
+無線技術者・品質保証エンジニアの視点で、測定値の傾向と特異点を考察してください。
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+【試験仕様】
+  測定方式: TX Power を -75 dBm から徐々に低下させ、端末応答が消失した時点
+           （-100 dBm 前後）までの値をアンテナ性能値として評価する。
+  Pass/Fail 基準:
+    基準値: 同一 Band における LCDOff の平均 TX Power
+    差分  : 対象Combination平均 - LCDOff平均
+    通常APL      : 差分 ≤ +3 dBm → Pass
+    Camera系APL  : 差分 ≤ +5 dBm → Pass（端末内振動妨害を許容）
+    外れ値       : IQR 法で検出し、重要情報として別枠で分析する
 
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 【測定データ概要】
@@ -94,44 +125,40 @@ def build_analysis_prompt(
 {band_block}
 
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-【占有帯域幅 (OBW) 統計】(MHz)
-  全体平均  : {obw['mean']} MHz
-  標準偏差  : {obw['std']} MHz
-  最小値    : {obw['min']} MHz
-  最大値    : {obw['max']} MHz
-  異常値数  : {obw['outlier_count']} 件 (IQR法)
+【TX Power Mode 別統計】
+{mode_block}
 
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-【Error Rate 統計】(BER/BLER, %)
-  全体平均  : {err['mean']} %
-  標準偏差  : {err['std']} %
-  最大値    : {err['max']} %
-  異常値数  : {err['outlier_count']} 件 (IQR法)
+【Combination Pass/Fail 判定結果】
+{pf_block}
 
-【周波数種別別 Error Rate】
-{type_block}
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+【Combination（同時起動 APL）別出現件数】
+{combo_block}
 
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 以下の観点で考察してください:
 
-1. **規格適合性**
-   LTE (3GPP TS 36.101) および CDMA2000 の一般的な許容範囲と照らし合わせ、
-   TX Power・OBW・Error Rate のそれぞれが規格内か評価する。
+1. **Pass/Fail 判定の評価**
+   各 Band の Combination 別 Pass/Fail 結果を評価し、NG 項目がある場合は
+   その原因（APL の干渉電波・物理振動・消費電力増加など）と対策を述べる。
+   Camera 系 APL は +5 dBm 許容であるが、それに迫る差分がある場合も言及する。
 
-2. **異常値・特異傾向の原因仮説**
-   TX Power の異常値として考えられる技術的な原因（PA不良、校正ずれ、
-   フィーダ損失変動など）を挙げる。
+2. **異常値の分析**
+   IQR 法で検出された外れ値の技術的原因を考察する。
+   （PA 不良・校正ずれ・送信電力制御の誤動作・測定環境ノイズ等）
+   どの Band・Combination で発生しているかを評価する。
 
 3. **Band 間比較**
    Band 別の TX Power 平均・標準偏差を比較し、特定の Band に
    問題や傾向が見られないか指摘する。
 
-4. **Error Rate 評価**
-   BER/BLER の傾向から無線品質に懸念がないか評価する。
-   スパイクが発生している場合は想定される原因を述べる。
+4. **TX Power Mode（0 vs Max）評価**
+   送信電力モードの違いが TX Power 分布に与える影響を考察する。
 
 5. **推奨アクション**
-   品質改善や追加調査が必要な項目を具体的に提示する。
+   NG 判定項目・異常値・特異傾向に対し、品質改善や追加調査が必要な
+   具体的なアクションを提示する。
 """
 
     # ユーザー追加プロンプトを末尾に付加
