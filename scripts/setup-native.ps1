@@ -85,7 +85,7 @@ if (Test-Path ".venv") {
 
 # 5. pip install
 Write-Step "依存パッケージをインストール (requirements.txt)"
-& (Join-Path $ProjectRoot ".venv" "Scripts" "pip") install -r requirements.txt
+& (Join-Path $ProjectRoot ".venv\Scripts\pip.exe") install -r requirements.txt
 if ($LASTEXITCODE -ne 0) { Write-Fail "pip install に失敗しました" }
 Write-OK "pip install 完了"
 
