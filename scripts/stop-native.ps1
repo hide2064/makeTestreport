@@ -38,6 +38,7 @@ Write-Step "uvicorn プロセスを停止"
 $uvicorn = Get-Process -Name "uvicorn" -ErrorAction SilentlyContinue
 if ($uvicorn) {
     $uvicorn | Stop-Process -Force
+    $uvicorn | Wait-Process -Timeout 10 -ErrorAction SilentlyContinue
     Write-OK "uvicorn を停止しました"
 } else {
     Write-Warn "uvicorn プロセスが見つかりません（既に停止済み）"
@@ -48,6 +49,7 @@ Write-Step "ollama プロセスを停止"
 $ollama = Get-Process -Name "ollama" -ErrorAction SilentlyContinue
 if ($ollama) {
     $ollama | Stop-Process -Force
+    $ollama | Wait-Process -Timeout 10 -ErrorAction SilentlyContinue
     Write-OK "ollama を停止しました"
 } else {
     Write-Warn "ollama プロセスが見つかりません（既に停止済み）"
