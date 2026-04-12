@@ -56,7 +56,10 @@ if (-not (Get-Command node -ErrorAction SilentlyContinue)) {
     Write-Fail "Node.js が見つかりません。https://nodejs.org/ からインストールしてください。"
 }
 $nodeVersion = node --version 2>&1
-$nodeMajor = [int]($nodeVersion -replace "^v(\d+)\..*", '$1')
+if ($nodeVersion -notmatch "^v(\d+)\.") {
+    Write-Fail "Node.js のバージョン形式を解析できませんでした（現在: $nodeVersion）。"
+}
+$nodeMajor = [int]$Matches[1]
 if ($nodeMajor -lt 18) {
     Write-Fail "Node.js 18 以上が必要です（現在: $nodeVersion）。"
 }
@@ -82,18 +85,21 @@ if (Test-Path ".venv") {
 
 # 5. pip install
 Write-Step "依存パッケージをインストール (requirements.txt)"
-& ".venv\Scripts\pip" install -r requirements.txt
+& (Join-Path $ProjectRoot ".venv" "Scripts" "pip") install -r requirements.txt
 if ($LASTEXITCODE -ne 0) { Write-Fail "pip install に失敗しました" }
 Write-OK "pip install 完了"
 
 # 6. フロントエンド npm install & build
 Write-Step "フロントエンドをビルド"
-Set-Location frontend
-npm install
-if ($LASTEXITCODE -ne 0) { Write-Fail "npm install に失敗しました" }
-npm run build
-if ($LASTEXITCODE -ne 0) { Write-Fail "npm run build に失敗しました" }
-Set-Location $ProjectRoot
+Push-Location (Join-Path $ProjectRoot "frontend")
+try {
+    npm install
+    if ($LASTEXITCODE -ne 0) { Write-Fail "npm install に失敗しました" }
+    npm run build
+    if ($LASTEXITCODE -ne 0) { Write-Fail "npm run build に失敗しました" }
+} finally {
+    Pop-Location
+}
 Write-OK "フロントエンドビルド完了"
 
 # 7. 完了
